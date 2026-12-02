@@ -1,0 +1,28 @@
+diff --git a/src/osd/modules/sound/mmdevice_helpers.cpp b/src/osd/modules/sound/mmdevice_helpers.cpp
+index 6f4bd043..2f15e57d 100644
+--- a/src/osd/modules/sound/mmdevice_helpers.cpp
++++ b/src/osd/modules/sound/mmdevice_helpers.cpp
+@@ -1,5 +1,13 @@
+ // license:BSD-3-Clause
+ // copyright-holders:Vas Crabb
++#if defined(__MINGW32__)
++#include <windows.h>
++#include <initguid.h>
++#include <mmdeviceapi.h>
++#include <ks.h>
++#include <ksmedia.h>
++#endif
++
+ #include "mmdevice_helpers.h"
+ 
+ #if defined(_WIN32)
+@@ -353,3 +361,9 @@ HRESULT get_string_property_value(
+ } // namespace osd
+ 
+ #endif // defined(_WIN32)
++
++#if defined(__MINGW32__)
++// MinGW declares this KS GUID without exporting it in its standard UUID library.
++#undef KSDATAFORMAT_SUBTYPE_PCM
++extern "C" const GUID KSDATAFORMAT_SUBTYPE_PCM = { 1, 0, 0x0010, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } };
++#endif

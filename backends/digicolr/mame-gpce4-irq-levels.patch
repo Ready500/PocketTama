@@ -1,0 +1,118 @@
+diff --git a/src/devices/machine/generalplus_gpce4_soc.cpp b/src/devices/machine/generalplus_gpce4_soc.cpp
+index f5b09774..8aa91b8e 100644
+--- a/src/devices/machine/generalplus_gpce4_soc.cpp
++++ b/src/devices/machine/generalplus_gpce4_soc.cpp
+@@ -103,6 +103,7 @@ void generalplus_gpce4_soc_device::reset_spi_fifos()
+ void generalplus_gpce4_soc_device::device_reset()
+ {
+ 	unsp_20_device::device_reset();
++	m_irq_levels_known = false;
+ 
+ 	m_ioa_buffer = 0;
+ 	m_iob_buffer = 0;
+@@ -904,61 +905,32 @@ void generalplus_gpce4_soc_device::spi_bank_w(u16 data)
+ 	m_spi_bank = data;
+ }
+ 
+-void generalplus_gpce4_soc_device::update_interrupts()
++void generalplus_gpce4_soc_device::device_post_load()
+ {
+-	if ((m_interrupt_status & 0x8000'0000) && (m_interrupt_ctrl & 0x8000))
+-	{
+-		set_input_line(UNSP_IRQ0_LINE, ASSERT_LINE);
+-	}
+-	else
+-	{
+-		set_input_line(UNSP_IRQ0_LINE, CLEAR_LINE);
+-	}
+-
+-	if ((m_interrupt_status & 0x2000'0000) && (m_interrupt_ctrl & 0x2000))
+-	{
+-		set_input_line(UNSP_IRQ2_LINE, ASSERT_LINE);
+-	}
+-	else
+-	{
+-		set_input_line(UNSP_IRQ2_LINE, CLEAR_LINE);
+-	}
+-
+-	if ((m_interrupt_status & 0x0100'0000) && (m_interrupt_ctrl & 0x0100))
+-	{
+-		set_input_line(UNSP_IRQ3_LINE, ASSERT_LINE);
+-	}
+-	else
+-	{
+-		set_input_line(UNSP_IRQ3_LINE, CLEAR_LINE);
+-	}
+-
+-	if ((m_interrupt_status & 0x0000'0200) && (m_interrupt2_ctrl & 0x0200))
+-	{
+-		set_input_line(UNSP_IRQ6_LINE, ASSERT_LINE);
+-	}
+-	else
+-	{
+-		set_input_line(UNSP_IRQ6_LINE, CLEAR_LINE);
+-	}
+-
+-	if ((m_interrupt_status & 0x0000'0001) && (m_interrupt2_ctrl & 0x0001))
+-	{
+-		set_input_line(UNSP_IRQ7_LINE, ASSERT_LINE);
+-	}
+-	else
+-	{
+-		set_input_line(UNSP_IRQ7_LINE, CLEAR_LINE);
+-	}
++	unsp_20_device::device_post_load();
++	m_irq_levels_known = false;
++}
+ 
+-	if ((m_interrupt_status & 0x0000'0004) && (m_interrupt2_ctrl & 0x0004))
+-	{
+-		set_input_line(UNSP_IRQ7_LINE, ASSERT_LINE);
+-	}
+-	else
++void generalplus_gpce4_soc_device::update_interrupts()
++{
++	// The display timer requests SPI2 IRQs at 300 kHz. Only schedule a
++	// CPU input change when the driven pin actually changes level.
++	const auto drive = [this](int line, bool asserted)
+ 	{
+-		set_input_line(UNSP_IRQ7_LINE, CLEAR_LINE);
+-	}
++		const u16 bit = u16(1) << line;
++		if (!m_irq_levels_known || bool(m_driven_irq_mask & bit) != asserted)
++		{
++			m_driven_irq_mask = (m_driven_irq_mask & ~bit) | (asserted ? bit : 0);
++			set_input_line(line, asserted ? ASSERT_LINE : CLEAR_LINE);
++		}
++	};
++	drive(UNSP_IRQ0_LINE, (m_interrupt_status & 0x8000'0000) && (m_interrupt_ctrl & 0x8000));
++	drive(UNSP_IRQ2_LINE, (m_interrupt_status & 0x2000'0000) && (m_interrupt_ctrl & 0x2000));
++	drive(UNSP_IRQ3_LINE, (m_interrupt_status & 0x0100'0000) && (m_interrupt_ctrl & 0x0100));
++	drive(UNSP_IRQ6_LINE, (m_interrupt_status & 0x0000'0200) && (m_interrupt2_ctrl & 0x0200));
++	drive(UNSP_IRQ7_LINE, (m_interrupt_status & 0x0000'0001) && (m_interrupt2_ctrl & 0x0001));
++	drive(UNSP_IRQ7_LINE, (m_interrupt_status & 0x0000'0004) && (m_interrupt2_ctrl & 0x0004));
++	m_irq_levels_known = true;
+ }
+ 
+ void generalplus_gpce4_soc_device::request_interrupt(int which)
+diff --git a/src/devices/machine/generalplus_gpce4_soc.h b/src/devices/machine/generalplus_gpce4_soc.h
+index 12c7126c..98aef491 100644
+--- a/src/devices/machine/generalplus_gpce4_soc.h
++++ b/src/devices/machine/generalplus_gpce4_soc.h
+@@ -39,6 +39,7 @@ protected:
+ 	// device_t implementation
+ 	virtual void device_start() override ATTR_COLD;
+ 	virtual void device_reset() override ATTR_COLD;
++	virtual void device_post_load() override ATTR_COLD;
+ 	virtual void device_add_mconfig(machine_config& config) override ATTR_COLD;
+ 
+ private:
+@@ -197,6 +198,8 @@ private:
+ 	u16 m_pwm3_ctrl;
+ 
+ 	u32 m_interrupt_status;
++	u16 m_driven_irq_mask = 0;
++	bool m_irq_levels_known = false;
+ 
+ 	u8 m_spi_rx_fifo[8];
+ 	u8 m_spi_tx_fifo[8];

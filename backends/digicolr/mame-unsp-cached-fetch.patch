@@ -1,0 +1,13 @@
+diff --git a/src/devices/cpu/unsp/unsp.cpp b/src/devices/cpu/unsp/unsp.cpp
+index ff50ed81..0dd09d7b 100644
+--- a/src/devices/cpu/unsp/unsp.cpp
++++ b/src/devices/cpu/unsp/unsp.cpp
+@@ -549,7 +549,7 @@ void unsp_device::execute_run()
+ 	while (m_core->m_icount >= 0)
+ 	{
+ 		debugger_instruction_hook(UNSP_LPC);
+-		const uint32_t op = read16(UNSP_LPC);
++		const uint32_t op = m_cache.read_word(UNSP_LPC);
+ 
+ #if UNSP_LOG_REGS
+ 		log_regs();

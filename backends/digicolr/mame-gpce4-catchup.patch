@@ -1,0 +1,203 @@
+diff --git a/src/devices/cpu/unsp/unsp.cpp b/src/devices/cpu/unsp/unsp.cpp
+index 0dd09d7..5855cf5 100644
+--- a/src/devices/cpu/unsp/unsp.cpp
++++ b/src/devices/cpu/unsp/unsp.cpp
+@@ -17,6 +17,7 @@
+ *****************************************************************************/
+ 
+ #include "emu.h"
++#include "video.h"
+ #include "unsp.h"
+ 
+ #include "unspdasm.h"
+@@ -25,6 +26,9 @@
+ #include "emuopts.h"
+ 
+ #include <climits>
++#include <cstdlib>
++#include <cstdio>
++#include <string_view>
+ 
+ 
+ #define SINGLE_INSTRUCTION_MODE (0)
+@@ -546,8 +550,91 @@ void unsp_device::execute_run()
+ 	unsp_disassembler dasm;
+ #endif
+ 
++	// Experimental Digimon Color Ver.1 idle loop. Interpret the last iteration
++	// to reconstruct registers, status flags and stack before the timer boundary.
++	static const bool opt_in = []{
++		const char *seconds = std::getenv("DMC_CATCHUP_SECONDS");
++		return seconds && std::atof(seconds) > 0;
++	}();
++	const bool idle_batch = opt_in && !machine().video().throttled() && std::string_view(machine().system().name) == "digicolr"
++		&& !(machine().debug_flags & DEBUG_FLAG_ENABLED);
++	constexpr int iteration_cycles = 298;
++	static const int min_rng_iterations = []{
++		const char *value = std::getenv("TAMAEMU_MIN_RNG_ITERATIONS");
++		return value ? std::clamp(std::atoi(value), 2, 64) : 8;
++	}();
++	static const int min_delay_cycles = []{
++		const char *value = std::getenv("TAMAEMU_MIN_DELAY_CYCLES");
++		return value ? std::clamp(std::atoi(value), 66, 4096) : 128;
++	}();
++	static const bool third_delay = std::getenv("TAMAEMU_THIRD_DELAY") != nullptr;
++	const auto opcode_hash = [this](uint32_t first, uint32_t last)
++	{
++		uint32_t hash = 2166136261U;
++		for (uint32_t pc = first; pc <= last; ++pc)
++			hash = (hash ^ m_cache.read_word(pc)) * 16777619U;
++		return hash;
++	};
++
+ 	while (m_core->m_icount >= 0)
+ 	{
++		
++		const uint32_t delay_pc = UNSP_LPC;
++		if (idle_batch && (delay_pc == 0x5251 || delay_pc == 0x5376 || (third_delay && delay_pc == 0x2301d5)) && m_core->m_icount >= min_delay_cycles &&
++			!m_core->m_sirq && !m_core->m_irq && !m_core->m_fiq &&
++			m_core->m_r[REG_BP] >= 0x0900 && m_core->m_r[REG_BP] <= 0x0fff &&
++			m_cache.read_word(delay_pc + 0) == 0x9800 && m_cache.read_word(delay_pc + 1) == 0x490c &&
++			m_cache.read_word(delay_pc + 2) == 0x03e7 && m_cache.read_word(delay_pc + 3) == 0x9e05 &&
++			m_cache.read_word(delay_pc + 4) == 0xf165 && m_cache.read_word(delay_pc + 5) == 0x9800 &&
++			m_cache.read_word(delay_pc + 6) == 0x0841 && m_cache.read_word(delay_pc + 7) == 0xd800 &&
++			m_cache.read_word(delay_pc + 8) == 0xee49)
++		{
++			constexpr int delay_iteration_cycles = 33;
++			const uint32_t address = m_core->m_r[REG_BP];
++			const int count = read16(address);
++			if (count < 999)
++			{
++				const int iterations = std::min(999 - count, m_core->m_icount / delay_iteration_cycles - 1);
++				write16(address, uint16_t(count + iterations));
++				m_core->m_icount -= iterations * delay_iteration_cycles;
++			}
++		}
++
++		if (idle_batch && UNSP_LPC == 0x230321 && m_core->m_icount >= min_rng_iterations * iteration_cycles
++			&& !m_core->m_sirq && !m_core->m_irq && !m_core->m_fiq && read16(0x0850) == 0
++			&& opcode_hash(0x230321, 0x230328) == 0x11962b79U
++			&& opcode_hash(0x2002f4, 0x200343) == 0x53f9d7a4U)
++		{
++			const auto read_seed = [this](uint32_t address)
++			{
++				return uint32_t(read16(address)) | (uint32_t(read16(address + 1)) << 16);
++			};
++			const auto write_seed = [this](uint32_t address, uint32_t value)
++			{
++				write16(address, uint16_t(value));
++				write16(address + 1, uint16_t(value >> 16));
++			};
++			uint32_t x = read_seed(0x0602);
++			uint32_t y = read_seed(0x0604);
++			uint32_t z = read_seed(0x0606);
++			uint32_t w = read_seed(0x0600);
++			const int iterations = m_core->m_icount / iteration_cycles - 1;
++			for (int i = 0; i < iterations; ++i)
++			{
++				const uint32_t t = x ^ (x << 11);
++				x = y;
++				y = z;
++				z = w;
++				w ^= (w >> 19) ^ t ^ (t >> 8);
++			}
++
++			write_seed(0x0600, w);
++			write_seed(0x0602, x);
++			write_seed(0x0604, y);
++			write_seed(0x0606, z);
++			m_core->m_icount -= iterations * iteration_cycles;
++		}
++
+ 		debugger_instruction_hook(UNSP_LPC);
+ 		const uint32_t op = m_cache.read_word(UNSP_LPC);
+ 
+diff --git a/src/mame/handheld/generalplus_gpce4.cpp b/src/mame/handheld/generalplus_gpce4.cpp
+index c08058f..2bc0c66 100644
+--- a/src/mame/handheld/generalplus_gpce4.cpp
++++ b/src/mame/handheld/generalplus_gpce4.cpp
+@@ -27,6 +27,9 @@
+ 
+ 
+ #include "emu.h"
++#include "video.h"
++#include <cstdio>
++#include <cstdlib>
+ 
+ #include "machine/generalplus_gpce4_soc.h"
+ #include "machine/generic_spi_flash.h"
+@@ -70,6 +73,9 @@ protected:
+ 	u16 m_iob;
+ 
+ 	TIMER_DEVICE_CALLBACK_MEMBER(timer);
++	void resume_lcd_timer();
++	bool m_sparse = false;
++	memory_passthrough_handler m_lcd_ack_tap;
+ 
+ 	required_device<generalplus_gpce4_soc_device> m_maincpu;
+ 	required_device<screen_device> m_screen;
+@@ -301,6 +307,18 @@ INPUT_PORTS_END
+ void generalplus_gpce4_state::machine_start()
+ {
+ 	save_item(NAME(m_iob));
++	m_sparse = std::string_view(machine().system().name) == "digicolr" && std::getenv("DMC_CATCHUP_SECONDS") && std::atof(std::getenv("DMC_CATCHUP_SECONDS")) > 0;
++	if (m_sparse)
++	{
++		m_lcd_ack_tap = m_maincpu->space(AS_PROGRAM).install_write_tap(0x3051, 0x3051, "LCD IRQ acknowledgement",
++			[this](offs_t, u16 &data, u16)
++			{
++				if (BIT(data, 8))
++					resume_lcd_timer();
++			});
++	}
++	if (std::string_view(machine().system().name) == "digicolr")
++		machine().save().register_postload(save_prepost_delegate(FUNC(generalplus_gpce4_state::resume_lcd_timer), this));
+ 
+ 	m_genspi->set_rom_ptr(memregion("spi")->base());
+ 	m_genspi->set_rom_size(memregion("spi")->bytes());
+@@ -311,6 +329,7 @@ void generalplus_gpce4_state::machine_start()
+ void generalplus_gpce4_state::machine_reset()
+ {
+ 	m_maincpu->set_spi_romregion(memregion("spi")->base(), memregion("spi")->bytes());
++	subdevice<timer_device>("timer")->adjust(attotime::zero, 0, attotime::from_hz(300000));
+ }
+ 
+ void generalplus_gpce4_digicolr_state::machine_start()
+@@ -322,6 +341,28 @@ void generalplus_gpce4_digicolr_state::machine_start()
+ TIMER_DEVICE_CALLBACK_MEMBER( generalplus_gpce4_state::timer )
+ {
+ 	m_maincpu->request_interrupt(24);
++	if (m_sparse && !machine().video().throttled())
++	{
++		// schedule_next_period retains the next deadline for this disabled timer.
++		timer.enable(false);
++	}
++}
++
++void generalplus_gpce4_state::resume_lcd_timer()
++{
++	timer_device &lcd = *subdevice<timer_device>("timer");
++	if (lcd.enabled())
++		return;
++	const attotime now = machine().time();
++	const attotime period = attotime::from_hz(300000);
++	attotime next = lcd.expire();
++	if (next < now)
++	{
++		next += period * u32((now - next).as_ticks(300000));
++		while (next < now)
++			next += period;
++	}
++	lcd.adjust(next - now, 0, period);
+ }
+ 
+ void generalplus_gpce4_state::portb_from_soc(u16 data)
+@@ -384,7 +425,7 @@ void generalplus_gpce4_state::generalplus_gpce4(machine_config &config)
+ 	m_screen->set_screen_update(FUNC(generalplus_gpce4_state::screen_update));
+ 
+ 	// this triggers the SPI2 interrupt, causing pixels to be pushed to the display
+-	TIMER(config, "timer").configure_periodic(FUNC(generalplus_gpce4_state::timer), attotime::from_hz(300000));
++	TIMER(config, "timer").configure_generic(FUNC(generalplus_gpce4_state::timer));
+ 
+ 	GENERIC_SPI_FLASH(config, m_genspi);
+ 

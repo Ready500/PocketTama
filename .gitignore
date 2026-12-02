@@ -1,0 +1,25 @@
+upstream/
+.tooling/
+build*/
+RPMS/
+.qmake.stash
+Makefile
+release/
+debug/
+aqtinstall.log
+.zig-cache/
+
+# Local emulator state and supplied artwork.
+/cfg/
+/nvram/
+/snap/
+/qml-local-artwork.qrc
+/backends/connection-v3/backgrounds/
+/backends/connection-v3/faceplates/
+/backends/connection-v3/*icons.png
+/backends/digimon-classic/backgrounds/
+/backends/digimon-classic/printed-landscape.png
+*.tamasave
+*.sav
+*.sta
+**/vm-data/

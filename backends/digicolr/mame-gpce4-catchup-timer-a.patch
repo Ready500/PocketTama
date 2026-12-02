@@ -1,0 +1,80 @@
+diff --git a/src/devices/machine/generalplus_gpce4_soc.cpp b/src/devices/machine/generalplus_gpce4_soc.cpp
+index 8aa91b8..4000675 100644
+--- a/src/devices/machine/generalplus_gpce4_soc.cpp
++++ b/src/devices/machine/generalplus_gpce4_soc.cpp
+@@ -4,6 +4,8 @@
+ // preliminary emulation, just enough for mapacman to run for now
+ 
+ #include "emu.h"
++#include "video.h"
++#include <cstdlib>
+ 
+ #include "generalplus_gpce4_soc.h"
+ 
+@@ -21,6 +23,23 @@
+ 
+ #include "logmacro.h"
+ 
++namespace {
++void resume_timer_a(timer_device &timer, attotime now)
++{
++	if (timer.enabled())
++		return;
++	const attotime period = attotime::from_hz(20000);
++	attotime next = timer.expire();
++	if (next < now)
++	{
++		next += period * u32((now - next).as_ticks(20000));
++		while (next < now)
++			next += period;
++	}
++	timer.adjust(next - now, 0, period);
++}
++}
++
+ DEFINE_DEVICE_TYPE(GPCE4, generalplus_gpce4_soc_device, "gpce4", "GeneralPlus GPCE4 series SoC")
+ 
+ generalplus_gpce4_soc_device::generalplus_gpce4_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
+@@ -104,6 +123,7 @@ void generalplus_gpce4_soc_device::device_reset()
+ {
+ 	unsp_20_device::device_reset();
+ 	m_irq_levels_known = false;
++	subdevice<timer_device>("timer_a")->adjust(attotime::zero, 0, attotime::from_hz(20000));
+ 
+ 	m_ioa_buffer = 0;
+ 	m_iob_buffer = 0;
+@@ -137,7 +157,7 @@ void generalplus_gpce4_soc_device::device_reset()
+ void generalplus_gpce4_soc_device::device_add_mconfig(machine_config &config)
+ {
+ 	TIMER(config, "timer_c").configure_periodic(FUNC(generalplus_gpce4_soc_device::timer_c_cb), attotime::from_hz(1000)); // game speed?
+-	TIMER(config, "timer_a").configure_periodic(FUNC(generalplus_gpce4_soc_device::timer_a_cb), attotime::from_hz(20000)); // audio
++	TIMER(config, "timer_a").configure_generic(FUNC(generalplus_gpce4_soc_device::timer_a_cb)); // audio
+ 	TIMER(config, "timer_2hz").configure_periodic(FUNC(generalplus_gpce4_soc_device::timer_2hz_cb), attotime::from_hz(2));
+ 	TIMER(config, "timer_64hz").configure_periodic(FUNC(generalplus_gpce4_soc_device::timer_64hz_cb), attotime::from_hz(64));
+ 	TIMER(config, "timer_2khz").configure_periodic(FUNC(generalplus_gpce4_soc_device::timer_2khz_cb), attotime::from_hz(2000));
+@@ -275,6 +295,9 @@ TIMER_DEVICE_CALLBACK_MEMBER( generalplus_gpce4_soc_device::timer_c_cb )
+ TIMER_DEVICE_CALLBACK_MEMBER( generalplus_gpce4_soc_device::timer_a_cb )
+ {
+ 	request_interrupt(31);
++	static const bool sparse = std::getenv("TAMAEMU_TIMER_A_SPARSE") != nullptr;
++	if (sparse && !machine().video().throttled())
++		timer.enable(false);
+ }
+ 
+ TIMER_DEVICE_CALLBACK_MEMBER( generalplus_gpce4_soc_device::timer_2hz_cb )
+@@ -908,6 +931,7 @@ void generalplus_gpce4_soc_device::spi_bank_w(u16 data)
+ void generalplus_gpce4_soc_device::device_post_load()
+ {
+ 	unsp_20_device::device_post_load();
++	resume_timer_a(*subdevice<timer_device>("timer_a"), machine().time());
+ 	m_irq_levels_known = false;
+ }
+ 
+@@ -942,6 +966,7 @@ void generalplus_gpce4_soc_device::request_interrupt(int which)
+ 
+ void generalplus_gpce4_soc_device::clear_interrupt(int which)
+ {
++	if (which == 31) resume_timer_a(*subdevice<timer_device>("timer_a"), machine().time());
+ 	int bit = 1 << which;
+ 	m_interrupt_status = (m_interrupt_status & ~bit);
+ 	update_interrupts();

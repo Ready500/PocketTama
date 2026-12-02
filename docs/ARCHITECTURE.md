@@ -1,0 +1,10 @@
+# Architektur
+
+- **C-Kern** — vendor/core enthält CPU, Speicherabbild, LCD, RTC, Tasten, Timer, Flash und Emulationsgeräte. Die Session in src/session.c initialisiert die Profile und führt akkumulierte 60-Hz-Zeitscheiben aus.
+- **Worker** — besitzt den gesamten Emulatorzustand und die Audioausgabe. Befehle des QObject-Controllers laufen als queued Jobs. Unveränderte LCD-Bilder werden nicht erneut veröffentlicht. Die App-Übersicht erhält im Hintergrund höchstens ein Bild pro Sekunde.
+- **QML** — ein gemeinsames fokussiertes Tastenmenü und LCD-Layout für Desktop-Tests und Sailfish. Die Suite prüft die logische Breite aus DPR, Panelgröße und physischer Fensterbreite. Sailfish stellt den ApplicationWindow-Rahmen, das Active Cover und Benachrichtigungen.
+- **Speicherung** — eine UUID pro Gerät. Der private Anwendungsordner enthält settings.ini und je ein rom.bin, game.tamasave und game.tamasave.bak. Ein Prozess-Lock verhindert parallele Änderungen. QSaveFile schreibt vollständige Snapshots atomar. Die Sicherung bleibt beim Schreiben eines neuen Zustands bestehen. Beim expliziten Import wird der bisherige Zustand zusätzlich archiviert.
+- **Snapshot** — eigener Header TAMASF01, UTC-Millisekunden, Zeitrückstand, Firmware-SHA-256, Flash, Kernel-Snapshot und SHA-256 über das Paket. Das eingebettete Kernel-Format ist ABI-gebunden. Save-Dateien sind für den Austausch mit vertrauenswürdigen Installationen derselben kompatiblen Version vorgesehen.
+- **Zeit** — CLOCK_BOOTTIME unter Linux zählt beim laufenden Prozess auch Suspend-Zeit. UTC dient bei Neustart oder Profilwechsel. Negative Differenzen werden verworfen, Rückstände bei 30 Tagen begrenzt. Sommerzeit und Zeitzone ändern die UTC-Differenz nicht. Bei Vorstellen der Systemuhr zwischen Prozessstarts lässt sich die reale Dauer aus UTC allein nicht rekonstruieren. Manuelles Pausieren stoppt die Simulation im geöffneten Prozess.
+- **Audio** — Qt Multimedia erhält begrenzte PCM-Blöcke aus den Tonflanken des Kerns. Stummmodus, unsichtbare App und größerer Zeitausgleich schließen den Stream. Hörprüfung auf dem Gerät und Underrun-Messung stehen aus.
+

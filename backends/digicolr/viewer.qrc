@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>host.lua</file>
+    </qresource>
+</RCC>
