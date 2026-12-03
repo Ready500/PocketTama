@@ -14,7 +14,9 @@ I wanted one place to keep my Tamagotchi and Digimon and pick up where I left of
 | Tamagotchi Connection V3 | English US/EU 512 KiB BIN |
 | Tamagotchi iD L, P’s, 4U, 4U+ | Matching firmware BIN |
 | Digital Monster Ver. 1–3 | Matching firmware ZIP |
-| Digital Monster Color Ver. 1 | Matching firmware ZIP and the [MAME backend](docs/DIGIMON_COLOR.md) |
+| Digital Monster Color Ver. 1 | Matching firmware ZIP |
+
+The portable Windows ZIP includes the Digimon Color backend. If you build from source, see the [MAME backend instructions](docs/DIGIMON_COLOR.md).
 
 The matching classic ZIPs for Gen 1, Gen 2, Angel and Digimon V1–V3 already include the LCD SVG. If you have only a raw BIN for one of these models, zip it with the matching SVG.
 
