@@ -28,8 +28,8 @@ Window {
         height: 640
         anchors.centerIn: parent
         scale: Math.min(window.width / width, window.height / height)
-        // Keep the emulated LCD raster fixed when doubling the desktop view.
-        pixelRatio: Screen.devicePixelRatio * scale / window.zoomFactor
+        // Pixel Perfect uses physical screen pixels even in the doubled desktop window.
+        pixelRatio: Screen.devicePixelRatio * scale / (app.options.mode === 0 ? 1 : window.zoomFactor)
         onQuitRequested: window.close()
     }
 }

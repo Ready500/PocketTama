@@ -9,4 +9,5 @@ INCLUDEPATH += ../src ../vendor/dlc
 SOURCES += qt_smoke.cpp ../src/controller.cpp ../src/storage.cpp ../src/worker.cpp ../src/session.c ../src/digimon.cpp
 HEADERS += ../src/controller.h ../src/worker.h ../src/digimon.h ../src/audiosmoothing.h
 RESOURCES += ../qml.qrc
+exists(../qml-local-artwork.qrc): RESOURCES += ../qml-local-artwork.qrc
 include(../core.pri)

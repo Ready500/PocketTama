@@ -854,11 +854,13 @@ private slots:
             QTRY_COMPARE(view->property("screen").toString(), QString("play"));
             QVERIFY(view->property("deviceActive").toBool());
             QCOMPARE(app.property("lastPet").toString(), "tama/" + app.currentId());
-            QTRY_COMPARE(lcd->property("width").toInt(), 384);
-            QCOMPARE(lcd->property("height").toInt(), 384);
-            QCOMPARE(lcd->property("x").toInt(), 48);
+            app.option("mode", 0);
+            view->setProperty("pixelRatio", 1);
+            QTRY_COMPARE(lcd->property("width").toInt(), 128);
+            QCOMPARE(lcd->property("height").toInt(), 128);
+            QCOMPARE(lcd->property("x").toInt(), 176);
             view->setProperty("pixelRatio", 1.25);
-            QTRY_COMPARE(lcd->property("width").toDouble(), 409.6);
+            QTRY_COMPARE(lcd->property("width").toDouble(), 102.4);
             view->setProperty("pixelRatio", 1);
             window->resize(960, 1280);
             QTRY_COMPARE(view->property("scale").toDouble(), 2.0);
@@ -867,7 +869,9 @@ private slots:
             window->resize(480, 640);
             QTRY_COMPARE(view->property("scale").toDouble(), 1.0);
             app.option("mode", 1);
-            QTRY_COMPARE(lcd->property("width").toInt(), 480);
+            QTRY_VERIFY(lcd->property("width").toInt() > 128);
+            const double fittedPixels = std::floor(128 * lcd->property("fit").toDouble() + 0.00001);
+            QCOMPARE(lcd->property("width").toDouble() * lcd->property("dpr").toDouble(), fittedPixels);
             QTest::keyClick(window, Qt::Key_Asterisk);
             QTRY_COMPARE(view->property("screen").toString(), QString("menu"));
             QTest::keyClick(window, Qt::Key_Return);
@@ -883,6 +887,12 @@ private slots:
             QCOMPARE(view->property("keyboard").toInt(), 0);
             QTest::keyClick(window, Qt::Key_NumberSign);
             QCOMPARE(app.options().value("mode").toInt(), 2);
+            auto *faceplate = window->findChild<QQuickItem *>("displayFaceplate");
+            QVERIFY(faceplate);
+            QTRY_VERIFY(faceplate->property("framed").toBool());
+            QVERIFY(faceplate->width() > lcd->property("width").toDouble());
+            QVERIFY(faceplate->x() >= 0);
+            QVERIFY(faceplate->x() + faceplate->width() <= view->property("width").toDouble());
 
             QCOMPARE(app.profiles().size(), 1);
             id = app.profiles().first().toMap().value("id").toString();
@@ -899,6 +909,10 @@ private slots:
             QTRY_VERIFY(!QDir(folder.filePath(id)).entryList({"*.previous"}).isEmpty());
             QSignalSpy quit(view, SIGNAL(quitRequested()));
             QTest::keyClick(window, Qt::Key_Escape);
+            QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+            QVERIFY(QMetaObject::invokeMethod(view, "openLibraryMenu", Q_ARG(QVariant, QVariant(0))));
             QTest::keyClick(window, Qt::Key_Up);
             QTest::keyClick(window, Qt::Key_Return);
             QCOMPARE(quit.size(), 1);

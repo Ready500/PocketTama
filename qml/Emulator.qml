@@ -22,7 +22,6 @@ FocusScope {
     property int keyboard: 0
     property int touch: 0
     property bool angelTap: false
-    property bool minimal: app.options.mode === 2
     property string statusText: ""
     readonly property bool deviceActive: digimon.running || app.loaded
     readonly property bool digimonCatchingUp: digimon.catchUpSeconds > 0 && !digimon.stopping
@@ -369,17 +368,18 @@ FocusScope {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: view.minimal && view.screen === "play" ? "#000000" : "#101316" }
+    Rectangle { anchors.fill: parent; color: "#101316" }
 
     Item {
         id: play
         anchors.fill: parent
         readonly property bool digimonPlaying: view.screen === "digimonPlay"
         visible: view.screen === "play" || digimonPlaying
-        readonly property bool controls: app.options.touch && !view.minimal
+        readonly property bool controls: app.options.touch
         readonly property real availableHeight: height - (controls ? buttons.height : 0)
         readonly property real usableHeight: Math.max(0, availableHeight - 2 * Math.max(menuButton.height, caption.height))
-        readonly property bool maximumDisplay: app.options.mode === 1
+        readonly property bool pixelPerfect: app.options.mode === 0
+        readonly property bool faceplateMode: app.options.mode === 2
         readonly property real frameWidthLimit: Math.max(0, Math.min(width - 16, usableHeight * 2042 / 1926))
         readonly property real frameHeightLimit: frameWidthLimit * 1926 / 2042
         Item {
@@ -397,7 +397,7 @@ FocusScope {
                 fillMode: Image.Stretch
                 x: lcd.x + lcd.width / 2 - width * 1018 / 2042
                 y: lcd.y + lcd.height / 2 - height * 990 / 1926
-                source: !play.maximumDisplay && play.visible && view.tamagotchiDisplay
+                source: play.faceplateMode && play.visible && view.tamagotchiDisplay
                     ? view.faceplateImage(view.effectiveFaceplate) : ""
                 smooth: true
                 mipmap: true
@@ -445,14 +445,14 @@ FocusScope {
             readonly property bool fitInsideFrame: faceplate.framed
             readonly property real fit: Math.min(Math.floor((fitInsideFrame ? play.frameWidthLimit * 1167 / 2042 : play.width) * dpr) / nativeWidth,
                                                   Math.floor((fitInsideFrame ? play.frameHeightLimit * 1212 / 1926 : play.usableHeight) * dpr) / nativeHeight)
-            // Preserve the Connection pixel grid in the pixel-perfect modes.
-            readonly property real scalePixels: !play.maximumDisplay && view.connectionDisplay && fit >= 1 / 9
-                ? Math.min(1, Math.floor(fit * 9) / 9)
-                : (!play.maximumDisplay && fit >= 1 ? Math.floor(fit) : Math.max(0, fit))
+            // Use one physical screen pixel per pixel of the rendered LCD image.
+            readonly property real scalePixels: play.pixelPerfect ? 1 : Math.max(0, fit)
             width: Math.floor(nativeWidth * scalePixels + 0.00001) / dpr
             height: Math.floor(nativeHeight * scalePixels + 0.00001) / dpr
-            x: Math.round(((play.width - width) / 2) * dpr) / dpr
-            y: Math.round(((play.availableHeight - height) / 2) * dpr) / dpr
+            readonly property real frameOffsetX: fitInsideFrame ? faceplate.width * (1018 / 2042 - 0.5) : 0
+            readonly property real frameOffsetY: fitInsideFrame ? faceplate.height * (990 / 1926 - 0.5) : 0
+            x: Math.round(((play.width - width) / 2 + frameOffsetX) * dpr) / dpr
+            y: Math.round(((play.availableHeight - height) / 2 + frameOffsetY) * dpr) / dpr
         }
         MouseArea {
             anchors.fill: lcd
@@ -466,7 +466,7 @@ FocusScope {
             z: 2
             y: (lcd.fitInsideFrame ? faceplate.y : lcd.y) - height
             height: visible ? implicitHeight + 8 : 0
-            visible: !view.minimal && (app.options.label || (play.digimonPlaying ? digimon.paused : app.paused || app.backlog > 0))
+            visible: app.options.label || (play.digimonPlaying ? digimon.paused : app.paused || app.backlog > 0)
             text: play.digimonPlaying ? (digimon.catchUpSeconds > 0 ?
                   qsTr("Catching up · %1 s").arg(digimon.catchUpSeconds) : digimon.paused ? qsTr("Paused") : digimon.title) : app.paused ? qsTr("Paused") :
                   app.backlog > 0 ? qsTr("Catching up · %1 s").arg(app.backlog) : app.model
@@ -965,7 +965,7 @@ FocusScope {
             if (tamagotchiDisplay && app.options.localArtwork)
                 rows.push(row(qsTr("Faceplate"), function() { go("deviceFaceplates") },
                               faceplateLabel(effectiveFaceplate)))
-            rows.push(row(qsTr("Display"), switchMode, ["Pixel Perfect", "Maximum Display", "Clean Mode"][app.options.mode]))
+            rows.push(row(qsTr("Display"), switchMode, [qsTr("Pixel Perfect"), qsTr("Maximum Display"), qsTr("Faceplate Mode")][app.options.mode]))
             if (monochromeDisplay && app.options.localArtwork)
                 rows.push(row(backdropTitle,
                               function() { go("backdrops") }, backdropName(backdrop)))
@@ -1038,7 +1038,7 @@ FocusScope {
         width: parent.width
         height: notice.implicitHeight + 18
         color: "#303d37"
-        visible: view.statusText !== "" && !(view.minimal && view.screen === "play")
+        visible: view.statusText !== ""
         Text {
             id: notice
             anchors.centerIn: parent
