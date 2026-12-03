@@ -6,11 +6,13 @@ I wanted one place to keep my Tamagotchi and Digimon, switch between them, and p
 
 | In the library | Models | What to import |
 | --- | --- | --- |
-| Classic Tama | Tamagotchi Gen 1, Gen 2, Angel | Matching ZIP with the ROM and LCD SVG |
+| Classic Tama | Tamagotchi Gen 1, Gen 2, Angel | Matching firmware ZIP |
 | Classic Tama | Tamagotchi Connection V3 | English US/EU 512 KiB BIN |
 | Color Tama | Tamagotchi iD L, P’s, 4U and 4U+ | Matching firmware BIN |
-| Classic Digi | Digital Monster Ver. 1–3 | Matching ZIP with the ROM and LCD SVG |
+| Classic Digi | Digital Monster Ver. 1–3 | Matching firmware ZIP |
 | Color Digi | Digital Monster Color Ver. 1 | Matching firmware ZIP |
+
+For Gen 1, Gen 2, Angel and Digital Monster Ver. 1–3, the matching firmware ZIP already includes the LCD SVG. If you only have a raw `.bin` dump for one of these models, put it and the matching LCD SVG in a ZIP before importing.
 
 Classic devices and Color Tamagotchi run directly in the app. I use MAME for Digital Monster Color. I still need to test on a physical Callback. [Callback compatibility notes](docs/CALLBACK_COMPATIBILITY.md)
 
