@@ -12,10 +12,10 @@ if "%errorlevel%"=="3" set "model=digimonv3"
 if not defined model exit /b 2
 "mame\mame.exe" -verifyroms %model% -rompath roms
 if errorlevel 1 (
-    echo Das ROM-Set %model% fehlt oder stimmt nicht mit MAME 0.289 ueberein.
+    echo The %model% ROM set is missing or does not match MAME 0.289.
     pause
     exit /b 1
 )
-echo A: Strg links   B: Alt links   C: Leertaste   Tastenbelegung: Tab
+echo A: Left Ctrl   B: Left Alt   C: Space   Input settings: Tab
 "mame\mame.exe" %model% -rompath roms -window -skip_gameinfo -autosave
 exit /b %errorlevel%

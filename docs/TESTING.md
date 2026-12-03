@@ -1,51 +1,25 @@
-# Tests und Abnahme
+# Testing
 
-## Tests ausführen
+## Automated tests
 
-In zwei separaten Build-Ordnern jeweils das angegebene qmake-Projekt öffnen.
+Configure each qmake project in a separate build directory.
 
-| Projekt | Aufruf nach qmake und make | Abdeckung |
+| Project | Run after building | Coverage |
 | --- | --- | --- |
-| tests/core-smoke.pro | ./core-smoke | Synthetisches S1C33-Programm, ungültiger Dump, iD-L-Bootvektor, CPU-Zeit, Tastenkombination, LCD-Farben, Zustand und Formatfehler |
-| tests/qt-smoke.pro | QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./qt-smoke | Echter Worker mit synthetischem ROM, QML-Menü, Tastendruck und Loslassen, 384 × 384 bei DPR 1, 480 × 480 in Maximum Display, ganzzahlige Skalierung bei DPR 1,25, Profile, Backups, Format-Integrität, Export und Reimport |
+| `tests/core-smoke.pro` | `./core-smoke` | Synthetic S1C33 program, invalid firmware, iD L boot vector, CPU timing, input combinations, LCD colors, state and format errors. |
+| `tests/qt-smoke.pro` | `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./qt-smoke` | Worker and QML with synthetic firmware, key events, 384 × 384 at DPR 1, 480 × 480 in Maximum Display, integer scaling at DPR 1.25, profiles, backups, integrity and save round trips. |
 
-Der Zeittest prüft gespeicherte UTC-Intervalle von 10 min, 1 h, 8 h, 24 h
-und 3 Tagen, zurückgestellte Systemuhr, UTC-Offset und das 30-Tage-Limit
-über deterministische Testwerte. Das ist ein Test der Zeitreferenz. Er
-ersetzt keine mehrtägige Ausführung der Originalfirmware.
+Deterministic time-reference tests cover 10 minutes, 1 hour, 8 hours, 24 hours and 3 days, along with a backward clock change, UTC offsets and the 30-day cap. Multi-day gameplay still needs firmware-level tests.
 
-## Optionaler iDLE-Test mit eigener Firmware
+## Optional iDLE firmware test
 
-Im bereits gebauten Qt-Test unter Windows oder Linux den Testfall realFirmware
-aufrufen. TAMA_TEST_ROM zeigt auf den englischen iDLE-Dump. TAMA_TEST_OUTPUT
-ist ein bestehender Ordner für nummerierte LCD-Aufnahmen. TAMA_TEST_KEYS
-enthält die Qt-Tastensequenz (1 = A, 2 = B, 3 = C, Punkt = zwei Sekunden
-warten). Der Test importiert das Abbild über den regulären Controller, gibt
-die Tasten an das QML-Fenster und vergleicht das Bild nach einem Neustart des
-Controllers mit dem gespeicherten Bild. Die Firmware und Spielstände werden
-in einem temporären Testprofil verarbeitet.
+Run the `realFirmware` case in the Qt test executable. Set `TAMA_TEST_ROM` to an English iDLE dump and `TAMA_TEST_OUTPUT` to an existing directory for numbered LCD captures. Set `TAMA_TEST_KEYS` to the input sequence. Use 1, 2 and 3 for A, B and C and a period to wait two seconds.
 
-Mit 1212.222222222222222.11123 wurde beim ausgewählten iDLE-Dump der
-Reset bestätigt, die Uhrzeit und das Geburtsdatum übernommen, ein Name
-registriert und die Ansicht mit dem Ei erreicht. Die Aufnahmen wurden
-visuell kontrolliert. Mit 2.1123 wurde der vorhandene Spielstand geöffnet, das englische Menü FRIDGE / MEAL / SNACK angezeigt und wieder verlassen. Soundereignisse wurden zusätzlich im C-Kern nachgewiesen.
-Die akustische Ausgabe und Latenz wurden nicht gemessen.
-## Offene Abnahme
+The test imports through the controller, sends keys to the QML window, and checks that a controller restart restores the saved LCD frame. It uses a temporary profile. Sequence `1212.222222222222222.11123` reached the egg from reset. Sequence `2.1123` opened a saved game, showed FRIDGE / MEAL / SNACK and left the menu. The core produced sound events. Audio latency was not measured.
 
-- Englisches iD-L-ROM vom Benutzer importieren. Boot, A/B/C, Menüs,
-  Ton, Pflegeruf, Persistenz und Spielfortschritt gegen den Android-Port
-  prüfen. Die restlichen Geräte mit eigener Firmware prüfen.
-- Kontinuierliche Referenzläufe gegen Suspend und Catch-up vergleichen.
-  Bei 10 min, 1 h, 8 h, 24 h und mehreren Tagen RTC, Bedürfnisse,
-  Alter und Ereignisse aus der Originalfirmware vergleichen.
-- Im Sailfish SDK das RPM bauen, installieren, aus dem Launcher starten
-  und wieder deinstallieren. Aktives Cover, Sailjail-Zugriff,
-  Benachrichtigung und Audiogerät erfassen.
-- Am Callback tatsächliche Pixelgröße/DPR, Scan-Codes, gehaltene und
-  gleichzeitige Tasten, Klappwechsel und Suspend prüfen. CPU, Arbeitsspeicher,
-  Emulationsgeschwindigkeit, LCD-Aktualisierungen, Audio-Underruns und
-  Energieverbrauch protokollieren.
-- Bei längeren Läufen harte Beendigung während des Speicherns, viele
-  Profilwechsel, stabilen Audiopuffer und Echtzeit-Catch-up erfassen.
+## Device checks still pending
 
-
+- Compare longer continuous runs with suspend and catch-up, including needs, age, RTC and firmware events.
+- Build and install the Sailfish RPM, then test launcher, Sailjail permissions, Active Cover, notifications and audio.
+- On Callback hardware, measure display scaling, held and simultaneous keys, flip transitions, suspend, CPU use, memory use, audio underruns and battery drain.
+- Exercise interrupted saves, repeated profile switches, sustained audio and longer gameplay across models.

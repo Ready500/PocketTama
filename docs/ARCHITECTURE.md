@@ -1,10 +1,9 @@
-# Architektur
+# Architecture
 
-- **C-Kern** — vendor/core enthält CPU, Speicherabbild, LCD, RTC, Tasten, Timer, Flash und Emulationsgeräte. Die Session in src/session.c initialisiert die Profile und führt akkumulierte 60-Hz-Zeitscheiben aus.
-- **Worker** — besitzt den gesamten Emulatorzustand und die Audioausgabe. Befehle des QObject-Controllers laufen als queued Jobs. Unveränderte LCD-Bilder werden nicht erneut veröffentlicht. Die App-Übersicht erhält im Hintergrund höchstens ein Bild pro Sekunde.
-- **QML** — ein gemeinsames fokussiertes Tastenmenü und LCD-Layout für Desktop-Tests und Sailfish. Die Suite prüft die logische Breite aus DPR, Panelgröße und physischer Fensterbreite. Sailfish stellt den ApplicationWindow-Rahmen, das Active Cover und Benachrichtigungen.
-- **Speicherung** — eine UUID pro Gerät. Der private Anwendungsordner enthält settings.ini und je ein rom.bin, game.tamasave und game.tamasave.bak. Ein Prozess-Lock verhindert parallele Änderungen. QSaveFile schreibt vollständige Snapshots atomar. Die Sicherung bleibt beim Schreiben eines neuen Zustands bestehen. Beim expliziten Import wird der bisherige Zustand zusätzlich archiviert.
-- **Snapshot** — eigener Header TAMASF01, UTC-Millisekunden, Zeitrückstand, Firmware-SHA-256, Flash, Kernel-Snapshot und SHA-256 über das Paket. Das eingebettete Kernel-Format ist ABI-gebunden. Save-Dateien sind für den Austausch mit vertrauenswürdigen Installationen derselben kompatiblen Version vorgesehen.
-- **Zeit** — CLOCK_BOOTTIME unter Linux zählt beim laufenden Prozess auch Suspend-Zeit. UTC dient bei Neustart oder Profilwechsel. Negative Differenzen werden verworfen, Rückstände bei 30 Tagen begrenzt. Sommerzeit und Zeitzone ändern die UTC-Differenz nicht. Bei Vorstellen der Systemuhr zwischen Prozessstarts lässt sich die reale Dauer aus UTC allein nicht rekonstruieren. Manuelles Pausieren stoppt die Simulation im geöffneten Prozess.
-- **Audio** — Qt Multimedia erhält begrenzte PCM-Blöcke aus den Tonflanken des Kerns. Stummmodus, unsichtbare App und größerer Zeitausgleich schließen den Stream. Hörprüfung auf dem Gerät und Underrun-Messung stehen aus.
-
+- **C core.** `vendor/core` contains the CPU, memory map, LCD, RTC, inputs, timers, flash and device definitions. `src/session.c` initializes profiles and executes accumulated 60 Hz time slices.
+- **Worker.** The worker owns emulator state and audio output. The QObject controller submits queued jobs. The worker publishes changed LCD frames and limits background cover updates to one frame per second.
+- **QML.** Desktop and Sailfish share the keyboard-driven menu and LCD layout. Tests check logical sizing against device pixel ratio (DPR), panel dimensions and physical window width. Sailfish supplies the application window, active cover and notifications.
+- **Storage.** Each profile has a UUID and a private copy of its ROM and save. A process lock prevents concurrent writes. QSaveFile writes snapshots atomically, and an explicit import archives the previous state.
+- **Snapshots.** The TAMASF01 header records UTC milliseconds, pending time and the firmware SHA-256. The payload includes flash and an ABI-dependent core snapshot, with SHA-256 verification. Exchange saves between trusted installations of compatible versions.
+- **Time.** Linux CLOCK_BOOTTIME includes suspend while the process runs. The application clock tracks which intervals count toward catch-up across profile switches and restarts. Elapsed time is capped at 30 days. Manual pause stops the active device.
+- **Audio.** Qt Multimedia consumes bounded PCM blocks derived from core sound events. Larger catch-up runs suppress live output. Physical-device listening and underrun measurements are pending.

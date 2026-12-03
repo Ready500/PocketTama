@@ -1,164 +1,71 @@
 # Digital Monster Color Ver. 1
 
-## Reproduzierbarer Referenztest
+## Reproduce the reference test
 
-MAME 0.289 für Windows, Maschine digicolr, mit internem ROM
-internal_rom_221017a.bin (64 KiB) und dmc_v1_base.bin (8 MiB SPI-Flash).
-Beide SHA-1-Werte stimmen mit dem MAME-Treiber überein. MAME -verifyroms
-meldete das Set als gültig. Lokale ROM-Dateien liegen unter build-digimon/
-und werden von Git ignoriert.
-
-Den Test aus einem separaten Arbeitsordner ausführen. roms enthält das Set
-digicolr.zip. Der Pfad zum Lua-Skript kann absolut angegeben werden.
+The Windows reference used MAME 0.289 with the `digicolr` machine, `internal_rom_221017a.bin` (64 KiB) and `dmc_v1_base.bin` (8 MiB SPI flash). Both SHA-1 hashes matched the driver, and `-verifyroms` passed. Keep the local `digicolr.zip` in a `roms` directory under a separate working directory.
 
 ```sh
 mame -verifyroms digicolr -rompath roms
-mame digicolr -rompath roms -noreadconfig -video none -sound none -nothrottle -seconds_to_run 12 -autoboot_delay 0 -autoboot_script /pfad/tests/digicolr-mame-probe.lua -snapshot_directory snap
+mame digicolr -rompath roms -noreadconfig -video none -sound none -nothrottle -seconds_to_run 12 -autoboot_delay 0 -autoboot_script /path/to/tests/digicolr-mame-probe.lua -snapshot_directory snap
 ```
 
-Der Test liest den sichtbaren 96 × 96 Pixel großen LCD-Bereich aus und
-drückt die drei Eingabefelder am emulierten PORTA.
-Die Aufnahmen wurden überprüft.
+The Lua probe reads the visible 96 × 96 LCD area and sends A, B and C to the emulated PORTA inputs.
 
-| Bild | Befund |
+| Frame | Observed state |
 | --- | --- |
-| 60 | Startlogo |
-| 120 | C öffnet die Uhrzeiteinstellung, 0:00 |
-| 200 | A ändert die Stunde auf 1:00 |
-| 260 | B ändert die Minute auf 1:01 |
-| 320 | C bestätigt, Digi-Ei sichtbar |
-| 480 | Digi-Ei, weitere Animationsänderung |
+| 60 | Boot logo |
+| 120 | C opens the clock setup at 0:00 |
+| 200 | A changes the hour to 1:00 |
+| 260 | B changes the minute to 1:01 |
+| 320 | C confirms and the Digi-Egg appears |
+| 480 | The Digi-Egg animation advances |
 
-MAME beendete den zwölf emulierte Sekunden langen Lauf mit Exitcode 0.
-Windows meldete Warnungen zur XInput-Erkennung. Die Testeingaben gingen
-direkt an MAMEs Eingabefelder und wurden sichtbar verarbeitet.
+MAME exited successfully after 12 emulated seconds. Windows reported XInput discovery warnings. The Lua inputs reached their emulated targets directly.
 
-## Nativer Qt-Viewer
+## Standalone Qt viewer
 
-Der experimentelle Viewer in backends/digicolr ist unabhängig von der
-Tamagotchi-App. Er startet ein separat bereitgestelltes MAME mit digicolr,
-zeigt den 96 × 96 großen LCD-Framebuffer mit ganzzahliger Skalierung und
-übersetzt 1/2/3 in A/B/C. Der Viewer benötigt MAME 0.289 oder einen kompatiblen
-nativen MAME-Build sowie einen lokalen Ordner mit digicolr.zip.
+The experimental viewer in `backends/digicolr` starts a compatible MAME build, displays the 96 × 96 framebuffer at integer scale, and maps 1/2/3 to A/B/C.
 
 ```sh
-digicolr-viewer /absoluter/pfad/zu/mame /absoluter/pfad/zu/roms
+digicolr-viewer /absolute/path/to/mame /absolute/path/to/roms
 ```
 
-Mit --probe 2 läuft der Viewer ohne sichtbares Fenster und beendet sich nach zwei unterschiedlichen LCD-Bildern.
-Der Windows-Viewer zeichnet das LCD standardmäßig mit einem OpenGL-Widget
-und fordert Doppelpufferung mit Swap-Intervall 1 an. Windows-Treiber können
-diese Anforderung ignorieren. Mit --software steht der QWidget-Renderer
-auch direkt zur Verfügung. --probe-vsync prüft die Präsentation mindestens
-eines LCD-Bilds durch OpenGL. Der Probe-Modus prüft
-unter Windows zusätzlich die vom Widget gezeichneten RGB-Pixel gegen die
-beiden von MAME empfangenen Bilder. Der Windows-Plattformtest war erfolgreich.
-Im Sailfish-ARM64-SDK lieferte der neue ARM64-Kern ebenfalls beide Bilder.
-Der Viewer beendete den Test mit Exitcode 0 und fuhr MAME über die Pipe herunter.
-Die sichtbare Qt-Oberfläche auf dem Callback muss am Gerät geprüft werden.
-Der separate Protokolltest lieferte 180 Nachrichtenwechsel und 13 verschiedene
-LCD-Bilder mit der Testsequenz C/A/B/C. Der ARM64-Viewer wurde mit sfdk für
-SailfishOS-5.1.0.11 gebaut. Sein Test-RPM enthält den Viewer und das eingebettete
-Lua-Skript. MAME und ROM-Abbilder werden separat bereitgestellt.
+Use `--probe 2` for a headless run that exits after two distinct LCD frames. On Windows the viewer defaults to OpenGL with double buffering and swap interval 1, subject to driver support. `--software` selects the QWidget renderer. `--probe-vsync` verifies that at least one frame was presented by OpenGL.
 
-## Horizontale Bildrisse
+The Windows probe compared the rendered RGB pixels with the two source frames. The ARM64 Sailfish SDK also delivered both frames and shut down MAME through the pipe. A separate C/A/B/C protocol test exchanged 180 messages and produced 13 different LCD frames. The viewer RPM includes its Lua script. Supply the MAME binary and ROM archive separately.
 
-MAMEs Screen-Bitmaps können sowohl bereits aktualisierte als auch noch
-alte LCD-Zeilen enthalten. Der Viewer liest deshalb den 96 × 96 Pixel
-großen RGB565-Ausschnitt direkt aus dem emulierten ST7735. Ein Lua-Timer
-prüft jede emulierte Millisekunde, ob sich Kommando oder Schreibposition
-ändern. Nach drei unveränderten Abtastungen steht der RAM-Inhalt für den
-nächsten 60-Hz-Tick bereit. Schlafmodus und Display aus ergeben Schwarz.
-Die frühere Wartezeit auf zwei identische 60-Hz-Bilder entfällt.
+## LCD and timing measurements
 
-Ein Windows-Test über 1260 emulierte Bildintervalle umfasste Start, Uhr
-und Menü. Keines der 37 ausgegebenen Bilder entsprach pixelgenau einem
-der 17 als Mischbilder erkannten MAME-Rohbilder. 46 PWM-Tonimpulse
-kamen über das Protokoll an. MAME endete regulär.
+The renderer samples a 96 × 96 RGB565 viewport directly from the emulated ST7735 to avoid frames containing a mix of old and new LCD rows. The Lua sampler checks every emulated millisecond and publishes the contents after three unchanged samples. Sleep and display-off produce black frames.
 
-Unter Windows wartet MAME nicht mehr auf eine Antwort des Viewers pro
-Tick. Der Viewer veröffentlicht Änderungen der Tastenmaske atomar im
-temporären Arbeitsverzeichnis. Die Lua-Seite liest den letzten Zustand
-pro Tick. Im Test mit 250 ms künstlicher Pause beim Lesen der Ausgabe
-waren die nächsten acht Ticks gepuffert. Im synchronen Modus benötigten
-sie nach Ende der Pause weitere 151 ms.
+- In 1,260 emulated frame intervals covering startup, clock and menu, none of 37 emitted frames matched any of the 17 raw frames identified as mixed. The protocol delivered 46 PWM pulses.
+- Asynchronous input writes the button mask atomically. During a 250 ms artificial pause in reading output, eight ticks buffered. In synchronous mode those ticks required a further 151 ms after the pause.
+- Sending only changed RGB565 rows reduced traffic from 1,481,200 to 289,450 bytes over 720 ticks. All 20 image changes matched pixel for pixel at the same tick, and all 33 tone pulses were preserved.
+- Disabling MAME's idle sleep reduced the longest timing gaps from 45.6 and 34.9 ms to 23.6 and 26.1 ms in two Windows comparisons. This can increase CPU load. During the tested scroll, frames generally changed every two emulation ticks.
 
-Der LCD-Datenstrom überträgt RGB565. Nach einer vollständigen Aufnahme
-enthält die Ausgabe nur noch veränderte Zeilen. Im Vergleichstest über 720
-Ticks sank der LCD-Datenstrom von 1.481.200 auf 289.450 Byte. Alle 20
-Bildänderungen waren zum selben Tick pixelgleich. 33 Tonimpulse blieben
-erhalten.
+Normal playback targets 1× with automatic frameskip and monitor refresh adaptation disabled. `--timing-report` measures each 300-tick window against a monotonic clock. The first two Windows OpenGL windows measured 91.97% and 94.04% of real time. The driver uses a nominal 60 Hz LCD and a 96 MHz GPCE4 clock as approximations, along with fixed Timer A, Timer C and SPI2 rates. Hardware timing remains unverified.
 
-Beim Wechsel zwischen Digimon-Ansicht und Uhr läuft MAME unter Windows
-mit Echtzeitbegrenzung und deaktiviertem Leerlaufschlaf. In zwei
-Vergleichsläufen betrug die längste Taktlücke 45,6 und 34,9 ms mit
-Leerlaufschlaf sowie 23,6 und 26,1 ms ohne. Das kann die CPU-Last
-erhöhen. Während der getesteten Scrollphase kam typischerweise alle
-zwei Emulationstakte ein geändertes LCD-Bild an.
+## Windows PWM probe
 
-## Emulationstakt prüfen
+Button presses in the tested firmware wrote Timer B reload `e845` and enabled PWM0 with `02ff` for about 82.5 ms. The Windows probe `--probe 2 --probe-audio` submitted an 82,498 µs pulse through WinMM after the firmware ended it. The estimate of about 3.95 kHz assumes a 24 MHz timer base. Its frequency and waveform still need comparison with a physical device.
 
-Normalbetrieb läuft mit MAMEs Echtzeitbegrenzung, Zielgeschwindigkeit 1,0,
-deaktiviertem automatischem Frameskip und deaktivierter Anpassung an
-die Monitorfrequenz. Der Taktbericht misst jeweils 300 Emulationstakte
-gegen die monotone Host-Zeit von MAME. Über --timing-report erscheinen
-die gemessene Geschwindigkeit und der längste Taktabstand. Im normalen
-Start werden Geschwindigkeiten außerhalb 98–102 % gemeldet.
+## MAME patches and sleep catch-up
 
-Die zwei ersten Messfenster des Windows-OpenGL-Tests ergaben 91,97 %
-und 94,04 % Echtzeit. Diese Werte zeigen die verbleibende Abweichung
-auf dem Testsystem. Der MAME-Treiber setzt das LCD auf 60 Hz und den
-emulierten GPCE4 auf 96 MHz als Näherung. Die Generalplus-Unterlagen
-nennen für die dokumentierte GPCE4XXXX-Reihe bis zu 48 MHz. Außerdem
-verwendet der Treiber feste Näherungen für Timer A, Timer C und SPI2.
-Ein Abgleich der CPU- und Peripherietakte mit dem Original fehlt.
+For the patched backend, apply these files from `backends/digicolr/` in order:
 
-## PWM-Summer unter Windows
+1. `mame-unsp-cached-fetch.patch`
+2. `mame-gpce4-irq-levels.patch`
+3. `mame-gpce4-catchup.patch`
+4. `mame-gpce4-catchup-timer-a.patch`
+5. `mame-gpce4-sleep-replay.patch`
 
-Die Firmware schreibt bei C, A und B den Timer-B-Reload e845 und aktiviert
-PWM0 mit 02ff. Nach etwa 82,5 ms setzt sie PWM0 auf null. Der Viewer liest
-diese Registerwechsel über MAME-Lua und gibt Dauer und geschätzte Tonhöhe
-über WinMM wieder. Die 24-MHz-Timerbasis ist eine Annahme. Die daraus
-berechneten rund 3,95 kHz und die sinusförmige Wiedergabe sind am Original
-noch nicht akustisch abgeglichen.
+The first two use MAME's instruction address cache and update IRQ lines only on level changes. For Windows with MSYS2 UCRT64, `mame-windows-ucrt-audio-guids.patch` supplies audio symbols at link time. The Sailfish build script applies the ARM64 patches.
 
-Der Windows-Test mit --probe 2 --probe-audio löste C in der emulierten
-Firmware aus. WinMM akzeptierte den Puls mit 82498 µs und Reload e845.
-Die Wiedergabe beginnt, sobald die Firmware den PWM-Puls beendet hat.
-Diese Ausgabe ist auf Windows beschränkt.
+The fast sleep replay is limited to the verified English Ver. 1 archive and a recognized sleep state. If the backend cannot confirm the replay, the app restarts catch-up from the previous save using the regular path.
 
-## Schnellerer GPCE4-Kern
+## Build the ARM64 backend
 
-Für den Teilbuild von MAME 0.289 liegen die Patches unter
-`backends/digicolr`. `mame-gpce4-irq-levels.patch` meldet Änderungen an
-Interrupt-Leitungen nur bei einem Pegelwechsel. `mame-unsp-cached-fetch.patch`
-nutzt den vorhandenen MAME-Adresscache beim Befehlsabruf. Beide Patches
-gelten für Windows und ARM64. Für den Windows-Build mit MSYS2 UCRT64
-ergänzt `mame-windows-ucrt-audio-guids.patch` die Audiosymbole beim Linken.
-
-## Schlafzeit nachholen
-
-Der Digimon-Color-Schlafsprung ist auf das verifizierte englische
-Ver.1-Archiv und ein geprüftes Schlafstadium beschränkt. Die Firmware
-berechnet den nächsten Zustandswechsel und die nachfolgende Wachzeit.
-Fehlt die Bestätigung des Kerns, wiederholt die App das Nachholen ab
-dem bisherigen Spielstand mit dem regulären Verfahren.
-
-Für einen Windows-Kern der Reihe nach
-`mame-unsp-cached-fetch.patch`, `mame-gpce4-irq-levels.patch`,
-`mame-gpce4-catchup.patch`, `mame-gpce4-catchup-timer-a.patch` und
-`mame-gpce4-sleep-replay.patch` anwenden. Das Skript
-`backends/digicolr/build-sailfish-mame.sh` wendet diese Patches für
-ARM64 an.
-## ARM64-Kern kompilieren
-
-Der Teilbuild verwendet MAME 0.289, Commit f34f02505e32c1993c6a782b6814232cbfc74e36,
-im Sailfish-SDK-Target SailfishOS-5.1.0.11-aarch64. Als Build-Abhängigkeiten
-benötigt der SDL-Ausgabepfad SDL2-devel und SDL2_ttf-devel. Fontconfig und
-EGL stammen aus dem SDK-Target. Bei MAME 0.289 setzt der lokale Build
-im NO_X11-Zweig von scripts/src/3rdparty.lua zusätzlich WL_EGL_PLATFORM=1
-für BGFX. Damit verwendet der mitgelieferte EGL-Header Wayland-Typen.
-Der Make-Aufruf im SDK-Build-Shell lautet
+The build used MAME 0.289 at commit `f34f02505e32c1993c6a782b6814232cbfc74e36` and the SailfishOS-5.1.0.11-aarch64 target. SDL output needs SDL2-devel and SDL2_ttf-devel. Fontconfig and EGL come from the SDK target. In the NO_X11 branch of `scripts/src/3rdparty.lua`, the local build sets `WL_EGL_PLATFORM=1` for BGFX to use Wayland EGL types.
 
 ```sh
 make -j2 linux SUBTARGET=digicolr \
@@ -169,52 +76,18 @@ make -j2 linux SUBTARGET=digicolr \
   SYMBOLS=0 OPTIMIZE=1 NOWERROR=1
 ```
 
-Auf Windows beschleunigt ein lokaler Quellordner in der SDK-VM die
-Kompilierung. Die Makefiles erwarten einen regulären relativen Buildordner.
-Die ältere 32-Bit-SDK-VM stellt auf diesem Rechner trotz größerer
-Speicherzuweisung rund 3,5 GiB RAM bereit. Bei vier parallelen Compiler-Jobs
-war die VM vorübergehend über SSH nicht erreichbar. Der Build wurde mit zwei
-Jobs aus dem vorhandenen Buildordner fortgesetzt.
-Für luaengine.cpp wurden GCCs Optimierung auf O0 und die Speicherbereinigung
-auf ggc-min-expand=5 und ggc-min-heapsize=32768 gesetzt. Diese Parameter
-gelten allein für dieses Modul. In der Build Engine wurde vorübergehend
-`#pragma GCC optimize("O0")` am Anfang von luaengine.cpp gesetzt. GNU Make
-liest die folgende Zeile aus einer Datei, die über MAKEFILES eingebunden
-wird.
+Use a regular relative build directory. On the tested Windows host the older 32-bit SDK VM exposed about 3.5 GiB RAM. Four compiler jobs made the VM temporarily unreachable, and the build resumed with two. To reduce Lua compiler memory, that build temporarily used `#pragma GCC optimize("O0")` at the start of `luaengine.cpp`, plus the following rule in a file loaded through MAKEFILES.
 
 ```make
 obj/Release/src/frontend/mame/luaengine.o: private override ALL_CXXFLAGS += --param=ggc-min-expand=5 --param=ggc-min-heapsize=32768
 ```
 
-## ARM64-Firmwaretest
-
-Der SDK-Build erzeugte build-digimon/digicolr-mame-aarch64. Die Datei ist
-ein dynamisch gelinktes AArch64-Linux-ELF für Sailfish OS 5.1.0.11.
-Der Test innerhalb des ARM64-SDK-Targets lief mit dem QEMU-User-Mode des
-SDK. MAME validierte beide ROMs und beendete den Zwölf-Sekunden-Test mit
-Exitcode 0. Alle neun 96 × 96 großen LCD-Aufnahmen sind pixelgleich mit
-dem Windows-Referenzlauf. C öffnete die Uhr, A und B stellten 1:01 ein
-und C bestätigte bis zum Digi-Ei.
-
-Das ELF benötigt unter anderem SDL2, SDL2_ttf, EGL, Fontconfig und
-FreeType. SHA-256 der getesteten Datei
+The output `build-digimon/digicolr-mame-aarch64` is a dynamically linked AArch64 Linux ELF. The 12-second QEMU user-mode run in the SDK validated both ROMs, reached the Digi-Egg at the end of the C/A/B/C sequence and matched all nine Windows LCD captures. It depends on SDL2, SDL2_ttf, EGL, Fontconfig and FreeType. SHA-256 of the tested binary:
 
 ```text
 d0c84b68a520a37209c52f36b388dc05eb7e612c112a380392a961fe9864033e
 ```
 
-## Stand des Emulations-Backends
+The main app uses the separate GPCE4 MAME backend for Digital Monster Color. Physical Callback validation, external connections and Pendulum Color remain open.
 
-Der bestehende Sailfish-Port enthält weiterhin das Epson-S1C33-Backend.
-Der Digimon-Viewer nutzt einen separaten Prozess. Er reicht über eine lokale
-Pipe A/B/C als Bitmaske an das Skript und erhält unveränderte Bildschirmzustände
-als kurze Lebenszeichen. Der ARM64-SDK-Test bestätigte die Verbindung zum nativen
-MAME-Build mit GPCE4-Unterstützung. Ton, längerer Spielbetrieb,
-Speicherung, Verbindungen und Pendulum Color sind offen. MAME führt den
-Treiber weiterhin als MACHINE_NOT_WORKING und MACHINE_NO_SOUND.
-
-Quellen: [MAME-Treiber 0.289](https://github.com/mamedev/mame/blob/mame0289/src/mame/handheld/generalplus_gpce4.cpp),
-[MAME 0.289](https://github.com/mamedev/mame/releases/tag/mame0289),
-[MAME-Lua-Eingabe](https://docs.mamedev.org/luascript/ref-input.html).
-
-
+[MAME driver](https://github.com/mamedev/mame/blob/mame0289/src/mame/handheld/generalplus_gpce4.cpp) · [MAME 0.289 release](https://github.com/mamedev/mame/releases/tag/mame0289) · [MAME Lua input reference](https://docs.mamedev.org/luascript/ref-input.html)
