@@ -27,7 +27,7 @@ Controller::Controller(const QString &path, QObject *parent)
                    {"mute", false}, {"background", false}, {"keepScreenOn", false},
                    {"autosave", true}, {"notify", false}, {"debug", false}, {"audioSmoothing", false}, {"keepDisplayOn", false},
                    {"digimonBackdrop", 0}, {"tamaConnectionBackdrop", 0}, {"tamaClassicBackdrop", -1}, {"backdropIntensity", 90}, {"lcdShadow", true}, {"lcdColor", 0},
-                   {"digimonEnglish", true}, {"ageSpeed", 1}, {"faceplate", QStringLiteral("4cdd847f_original")}, {"faceplateHolographic", true}, {"libraryList", false}, {"bindings", defaultBindings()}};
+                   {"digimonEnglish", true}, {"ageSpeed", 1}, {"faceplate", QStringLiteral("4cdd847f_original")}, {"faceplateHolographic", true}, {"bindings", defaultBindings()}};
     for (auto it = preferences.begin(); it != preferences.end(); ++it)
         it.value() = settings.value(it.key() == "background" ? QStringLiteral("confirmedBackground") : it.key(), it.value());
     auto keys = preferences.value("bindings").toList();
@@ -148,7 +148,7 @@ QVariantMap Controller::optionsFor(const QString &pet) const
     }
     const auto overrides = devicePreferences.value(pet).toMap();
     for (auto it = overrides.begin(); it != overrides.end(); ++it)
-        if (it.key() != "audioSmoothing" && it.key() != "background" && it.key() != "keepScreenOn" && it.key() != "libraryList") values.insert(it.key(), it.value());
+        if (it.key() != "audioSmoothing" && it.key() != "background" && it.key() != "keepScreenOn") values.insert(it.key(), it.value());
     values["globalFaceplate"] = preferences.value("faceplate");
     values["localArtwork"] = QFile::exists(QStringLiteral(":/tama/faceplates/4cdd847f_original.png"));
     values["deviceFaceplate"] = overrides.value("faceplate").toString();

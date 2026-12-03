@@ -18,8 +18,8 @@ Classic devices and Color Tamagotchi run directly in the app. I use MAME for Dig
 
 ## A few things I wanted in the app
 
-- **A library that remembers where I left off.** Each pet has its own save and settings. You can browse them as a grid of screenshots or as a list, and the app opens the last pet you played. Save and pause from the in-game menu. Create, reset or erase pets from the library.
-- **An LCD that feels like the handheld.** On monochrome models you can choose colors and gradients, with shadows on supported devices. If you have compatible local artwork, you can add backgrounds and Tamagotchi faceplates.
+- **A library that remembers where I left off.** Each pet has its own save and settings. I use a grid of screenshots so you can spot the pet you want. The app opens the last pet you played. Save and pause from the in-game menu. Create, reset or erase pets from the library.
+- **An LCD that feels like the handheld.** On monochrome models you can choose colors and gradients, with shadows on supported devices. In builds that include artwork, you can choose from the included backgrounds and Tamagotchi faceplates.
 - **Volume per pet.** I added a volume setting for each device and an optional **Audio Smoothing** switch in App Settings.
 - **Less waiting.** Age Speed goes from 1× to 30× on Gen 1, Gen 2, Angel, Digimon V1–V3 and Color Tamagotchi. Hold **F6** for a temporary 30× boost. The picture and sound keep their usual pace. When you switch pets, the one you return to catches up on time spent while the app was active or background emulation was enabled.
 

@@ -15,7 +15,7 @@ FocusScope {
     property string confirmation: ""
     property var libraryTarget: null
     property int libraryIndex: 0
-    readonly property bool libraryGridMode: screen === "library" && !app.options.libraryList
+    readonly property bool libraryGridMode: screen === "library"
     property var afterDigimon: null
     property string editPurpose: ""
     property int capture: -1
@@ -576,7 +576,7 @@ FocusScope {
             label: view.screen === "library" ? qsTr("Library Menu") : hamburger ? qsTr("Menu") : "‹"
             onClicked: {
                 if (view.screen === "library")
-                    view.openLibraryMenu(view.libraryGridMode ? libraryGrid.currentIndex : list.currentIndex)
+                    view.openLibraryMenu(libraryGrid.currentIndex)
                 else view.back()
             }
         }
@@ -798,7 +798,6 @@ FocusScope {
                 MouseArea {
                     anchors.fill: parent
                     onClicked: { list.currentIndex = index; view.select() }
-                    onPressAndHold: if (view.screen === "library") view.openLibraryMenu(index)
                 }
             }
         }
@@ -880,10 +879,6 @@ FocusScope {
                 if (quitToHome && deviceActive) resumeDevice()
                 quitRequested()
             }, quitToHome ? qsTr("Return to Home") : ""))
-            rows.push(row(app.options.libraryList ? qsTr("Grid View") : qsTr("List View"), function() {
-                app.option("libraryList", !app.options.libraryList)
-                go("library")
-            }))
         } else if (screen === "confirm") {
             rows.push(row(qsTr("Cancel"), function() { back() }))
             rows.push(row(confirmation === "erase" ? qsTr("Erase Permanently") : qsTr("Reset"),
