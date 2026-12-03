@@ -28,3 +28,7 @@ The matching classic ZIPs for Gen 1, Gen 2, Angel and Digimon V1–V3 already in
 ## Thanks
 
 I’ve built on work from maragotchi, mameise, Jean-Christophe Rona, azya52 and the MAME project. Special thanks to the Tama community for documenting these devices and keeping them playable. [Third-party notices](THIRD_PARTY_NOTICES.md) · [GPL v3 or later](LICENSE)
+
+## AI assistance
+
+I developed TamaEMU Ultimate with help from large language models (LLMs). [My thoughts on AI](https://ready500.baudweb.com/blog/aboutai.html)
