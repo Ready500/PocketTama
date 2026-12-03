@@ -1,6 +1,6 @@
 # TamaEMU Ultimate
 
-I wanted one place to keep my Tamagotchi and Digimon and pick up where I left off. I’m building this native, offline app for the Commodore Callback (Sailfish OS) and Windows x64, including VMs. Testing on a physical Callback is still pending. [Callback notes](docs/CALLBACK_COMPATIBILITY.md)
+I wanted one place to keep my Tamagotchi and Digimon and pick up where I left off. I’m building this native, offline app for the Commodore Callback (Sailfish OS) and Windows x64, including VMs. Testing on a physical Callback is still pending.
 
 ## Get started
 
