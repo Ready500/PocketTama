@@ -18,6 +18,7 @@ class Digimon : public QObject
     Q_OBJECT
     Q_PROPERTY(QVariantList models READ models CONSTANT)
     Q_PROPERTY(QVariantList classicTamaModels READ classicTamaModels CONSTANT)
+    Q_PROPERTY(bool canSetAgeSpeed READ usesEpsonCore NOTIFY changed)
     Q_PROPERTY(bool classicTama READ isClassicTama NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool running READ running NOTIFY changed)
@@ -50,6 +51,7 @@ public:
     Q_INVOKABLE void start(const QString &id, const QString &file = QString());
     Q_INVOKABLE bool hasFirmware(const QString &id) const;
     Q_INVOKABLE void buttons(int mask);
+    Q_INVOKABLE void setAgeSpeed(int multiplier);
     Q_INVOKABLE void setVolume(int percent);
     Q_INVOKABLE void setEnglish(bool enabled) { english = enabled; }
     Q_INVOKABLE void setLcdColor(int choice);
@@ -148,4 +150,5 @@ private:
     QVector<ClassicSegment> classicSegments;
     int frame = 0;
     int soundLevel = 70;
+    unsigned ageSpeed = 1;
 };

@@ -199,12 +199,21 @@ void Digimon::startP1(const QString &file)
     emit started();
 }
 
+void Digimon::setAgeSpeed(int multiplier)
+{
+    switch (multiplier) {
+    case 2: case 4: case 10: case 30: ageSpeed = unsigned(multiplier); break;
+    default: ageSpeed = 1; break;
+    }
+}
+
 void Digimon::advanceP1()
 {
     const auto now = connectionClock.elapsed();
     const auto elapsed = now - connectionTimeMs;
     connectionTimeMs = now;
     const bool catchingUp = connectionDebtMs > 0;
+    p1_set_age_speed(catchUpSeconds > 0 ? 1 : ageSpeed);
     connectionDebtMs += elapsed;
     QElapsedTimer budget;
     budget.start();

@@ -18,6 +18,7 @@
 
 static uint8_t dots[16][51];
 static int p1_digimon;
+static uint32_t p1_age_clock_period;
 static uint32_t p1_shot_end;
 static int p1_shot;
 static void p1_dot(unsigned segment, unsigned common, unsigned value)
@@ -56,6 +57,7 @@ typedef struct {
 void p1_open(const uint8_t *rom, size_t size, int digimon)
 {
     p1_digimon = digimon;
+    p1_age_clock_period = p1_digimon ? TIMER_4HZ_PERIOD : TIMER_2HZ_PERIOD;
     p1_shot = 0;
     memset(dots, 0, sizeof dots);
     memset(program, 0xff, sizeof program);
@@ -75,6 +77,17 @@ void p1_open(const uint8_t *rom, size_t size, int digimon)
     cpu_init(program, NULL, 32768);
     hw_init();
     cpu_set_speed(0);
+}
+
+void p1_set_age_speed(unsigned multiplier)
+{
+    const uint32_t base_period = p1_digimon ? TIMER_4HZ_PERIOD : TIMER_2HZ_PERIOD;
+    const uint32_t period = (base_period + multiplier / 2) / multiplier;
+    if (period == p1_age_clock_period) return;
+    uint32_t *timestamp = p1_digimon ? &clk_timer_4hz_timestamp : &clk_timer_2hz_timestamp;
+    const uint32_t elapsed = tick_counter - *timestamp;
+    *timestamp = tick_counter - elapsed * period / p1_age_clock_period;
+    p1_age_clock_period = period;
 }
 
 int p1_run(uint32_t ticks)
@@ -124,6 +137,11 @@ void p1_save(void *bytes)
 #define SAVE(field,value) s.field = value;
     P1_FIELDS(SAVE)
 #undef SAVE
+    // Store clock phase in normal-speed ticks for compatibility with existing saves.
+    const unsigned age_timer = p1_digimon ? 2 : 1;
+    const uint32_t base_period = p1_digimon ? TIMER_4HZ_PERIOD : TIMER_2HZ_PERIOD;
+    s.timers[age_timer] = tick_counter -
+        (tick_counter - s.timers[age_timer]) * base_period / p1_age_clock_period;
     memcpy(s.memory, memory, sizeof memory);
     for (unsigned i = 0; i < INT_SLOT_NUM; ++i) {
         s.interrupts[i][0] = interrupts[i].factor_flag_reg;
@@ -143,6 +161,7 @@ int p1_load(const void *bytes)
 #define LOAD(field,value) value = s.field;
     P1_FIELDS(LOAD)
 #undef LOAD
+    p1_age_clock_period = p1_digimon ? TIMER_4HZ_PERIOD : TIMER_2HZ_PERIOD;
     memcpy(memory, s.memory, sizeof memory);
     for (unsigned i = 0; i < INT_SLOT_NUM; ++i) {
         interrupts[i].factor_flag_reg = s.interrupts[i][0];

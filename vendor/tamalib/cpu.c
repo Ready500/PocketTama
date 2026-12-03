@@ -1791,11 +1791,15 @@ static void print_state(u8_t op_num, u12_t op, u13_t addr)
 
 static void handle_timers(void)
 {
+	/* Digimon firmware uses the 2 Hz interrupt. Classic Tamagotchi uses 1 Hz. */
+	const u32_t clock_2hz_period = p1_digimon ? TIMER_2HZ_PERIOD : p1_age_clock_period;
+	const u32_t clock_4hz_period = p1_digimon ? p1_age_clock_period : TIMER_4HZ_PERIOD;
+
 	/* Handle timers using the internal tick counter */
-	if (tick_counter - clk_timer_2hz_timestamp >= TIMER_2HZ_PERIOD) {
+	if (tick_counter - clk_timer_2hz_timestamp >= clock_2hz_period) {
 		do {
-			clk_timer_2hz_timestamp += TIMER_2HZ_PERIOD;
-		} while (tick_counter - clk_timer_2hz_timestamp >= TIMER_2HZ_PERIOD);
+			clk_timer_2hz_timestamp += clock_2hz_period;
+		} while (tick_counter - clk_timer_2hz_timestamp >= clock_2hz_period);
 
 		/* Update clock timer data for 1Hz */
 		SET_IO_MEMORY(memory, REG_CLOCK_TIMER_DATA_2, GET_IO_MEMORY(memory, REG_CLOCK_TIMER_DATA_2) ^ (0x1 << 3));
@@ -1806,10 +1810,10 @@ static void handle_timers(void)
 		}
 	}
 
-	if (tick_counter - clk_timer_4hz_timestamp >= TIMER_4HZ_PERIOD) {
+	if (tick_counter - clk_timer_4hz_timestamp >= clock_4hz_period) {
 		do {
-			clk_timer_4hz_timestamp += TIMER_4HZ_PERIOD;
-		} while (tick_counter - clk_timer_4hz_timestamp >= TIMER_4HZ_PERIOD);
+			clk_timer_4hz_timestamp += clock_4hz_period;
+		} while (tick_counter - clk_timer_4hz_timestamp >= clock_4hz_period);
 
 		/* Update clock timer data for 2Hz */
 		SET_IO_MEMORY(memory, REG_CLOCK_TIMER_DATA_2, GET_IO_MEMORY(memory, REG_CLOCK_TIMER_DATA_2) ^ (0x1 << 2));

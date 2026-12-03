@@ -110,6 +110,7 @@ FocusScope {
             digimon.setLcdColor(options.lcdColor)
             digimon.setAudioSmoothing(options.audioSmoothing)
             digimon.setKeepDisplayOn(options.keepDisplayOn)
+            digimon.setAgeSpeed(Number(options.ageSpeed))
             digimon.setEnglish(english === undefined ? options.digimonEnglish : english)
             digimon.start(id, archive || "")
             if (id === "digimon" && english !== undefined && digimon.running)
@@ -147,8 +148,16 @@ FocusScope {
         if (app.lastPet.indexOf("digimon/") === 0)
             openDigimon(app.lastPet.slice(8), "")
     }
+    function setAgeBoost(enabled) {
+        ageBoostHeld = enabled
+        app.setAgeBoost(enabled)
+        digimon.setAgeSpeed(enabled ? 30 : Number(app.options.ageSpeed))
+    }
+
+    property bool ageBoostHeld: false
+
     function go(where) {
-        app.setAgeBoost(false)
+        view.setAgeBoost(false)
         keyboard = 0
         touch = 0
         capture = -1
@@ -244,7 +253,7 @@ FocusScope {
     onActiveFocusChanged: if (!activeFocus) {
         keyboard = 0
         touch = 0
-        app.setAgeBoost(false)
+        view.setAgeBoost(false)
     }
 
     Keys.onPressed: {
@@ -257,8 +266,9 @@ FocusScope {
                 else { app.keyBinding(capture, event.key); capture = -1 }
             }
             event.accepted = true
-        } else if (screen === "play" && action === 6) {
-            if (!event.isAutoRepeat) app.setAgeBoost(true)
+        } else if (action === 6 && (screen === "play" ||
+                                   (screen === "digimonPlay" && digimon.canSetAgeSpeed))) {
+            if (!event.isAutoRepeat) view.setAgeBoost(true)
             event.accepted = true
         } else if ((screen === "play" || screen === "digimonPlay") && action >= 0 && action < 3) {
             if (!event.isAutoRepeat) keyboard |= (1 << action)
@@ -300,7 +310,7 @@ FocusScope {
     Keys.onReleased: {
         var action = bindings.indexOf(event.key)
         if (action === 6) {
-            if (!event.isAutoRepeat) app.setAgeBoost(false)
+            if (!event.isAutoRepeat) view.setAgeBoost(false)
             event.accepted = true
         } else if (action >= 0 && action < 3 && (screen === "play" || screen === "digimonPlay")) {
             if (!event.isAutoRepeat) keyboard &= ~(1 << action)
@@ -313,7 +323,7 @@ FocusScope {
         onStateChanged: if (Qt.application.state !== Qt.ApplicationActive) {
             view.keyboard = 0
             view.touch = 0
-            app.setAgeBoost(false)
+            view.setAgeBoost(false)
         }
     }
     Connections {
@@ -348,6 +358,7 @@ FocusScope {
                 digimon.setLcdShadow(app.options.lcdShadow)
                 digimon.setLcdColor(app.options.lcdColor)
                 digimon.setKeepDisplayOn(app.options.keepDisplayOn)
+                digimon.setAgeSpeed(view.ageBoostHeld ? 30 : Number(app.options.ageSpeed))
             }
             if (app.notice !== view.statusText) {
                 view.statusText = app.notice
@@ -982,8 +993,9 @@ FocusScope {
                               lcdColors[app.options.lcdColor] || lcdColors[0]))
             if (digimon.running ? digimon.canKeepDisplayOn : app.canKeepDisplayOn)
                 rows.push(row(qsTr("Keep LCD On"), function() { toggle("keepDisplayOn") }, flag("keepDisplayOn")))
-            if (app.loaded) {
+            if (app.loaded || (digimon.running && digimon.canSetAgeSpeed))
                 rows.push(row(qsTr("Age Speed"), function() { go("ageSpeed") }, app.options.ageSpeed + "×"))
+            if (app.loaded) {
                 rows.push(row(qsTr("Autosave"), function() { toggle("autosave") }, flag("autosave")))
                 rows.push(row(qsTr("Care Notifications"), function() { toggle("notify") }, flag("notify")))
                 var profile = app.profiles.find(function(p) { return p.id === app.currentId })
@@ -992,7 +1004,7 @@ FocusScope {
                 rows.push(row(qsTr("Export Save"), function() { browse("export") }))
                 rows.push(row(qsTr("Install DLC"), function() { browse("dlc") }))
             }
-        } else if (screen === "ageSpeed" && app.loaded) {
+        } else if (screen === "ageSpeed" && (app.loaded || (digimon.running && digimon.canSetAgeSpeed))) {
             ageSpeeds.forEach(function(speed) {
                 rows.push(row(speed + "×", function() {
                     app.deviceOption("ageSpeed", speed)

@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 void p1_open(const uint8_t *rom, size_t size, int digimon);
+void p1_set_age_speed(unsigned multiplier);
 int p1_run(uint32_t ticks);
 void p1_keys(unsigned mask);
 int p1_segment(int common, int segment);
