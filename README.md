@@ -38,7 +38,7 @@ The matching classic ZIPs for Gen 1, Gen 2, Angel and Digimon V1–V3 already in
 | Tamagotchi Gen 1, Gen 2 and Angel | Epson E0C6 via TamaLIB | In-process LCD segment rendering, native saves, piezo audio, Angel tap input and Age Speed through the 1 Hz clock interrupt. |
 | Tamagotchi Connection V3 | SPLB32 via Paramix Studio V3Emu, based on BrickEmuPy | LCD matrix and menu segments, EEPROM saves, smoothed piezo audio and batched catch-up. |
 | Digital Monster Ver. 1–3 | Epson E0C6 via TamaLIB, with Paramix Studio V1Emu as an input and buzzer reference | Digimon-specific interrupts and buzzer support, English LCD labels, native saves and Age Speed through the 2 Hz clock interrupt. |
-| Digital Monster Color Ver. 1 | **PocketTama’s GPCE4 core**, with a µ’nSP CPU interpreter adapted from MAME 0.289 | Replaces the separate MAME process. Adds buffered input, LCD output, PWM audio, native saves and catch-up to the main app. |
+| Digital Monster Color Ver. 1 | **PocketTama’s GPCE4 core**, with a µ’nSP CPU interpreter adapted from MAME 0.289 | Buffered input, LCD output, PWM audio, native saves and catch-up. |
 
 
 ## Thanks
