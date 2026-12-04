@@ -19,7 +19,6 @@ I’m building this native, offline app for the Commodore Callback (Sailfish OS)
 | Digital Monster Ver. 1–3 | Matching firmware ZIP |
 | Digital Monster Color Ver. 1 | Matching firmware ZIP |
 
-Digimon Color runs directly in PocketTama. [Firmware and save details](docs/DIGIMON_COLOR.md)
 
 The matching classic ZIPs for Gen 1, Gen 2, Angel and Digimon V1–V3 already include the LCD SVG. If you have only a raw BIN for one of these models, zip it with the matching SVG.
 
