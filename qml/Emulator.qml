@@ -24,7 +24,7 @@ FocusScope {
     property bool angelTap: false
     property string statusText: ""
     readonly property bool deviceActive: digimon.running || app.loaded
-    readonly property bool digimonCatchingUp: digimon.catchUpSeconds > 0 && !digimon.stopping
+    readonly property bool digimonCatchingUp: digimon.running && digimon.catchUpSeconds > 0
     readonly property var rows: menuRows()
     readonly property var bindings: app.options.bindings
     // Keep the saved image indices stable when changing their display names.
@@ -643,7 +643,7 @@ FocusScope {
                       + "with Digimon input and buzzer fixes based on <a href='https://github.com/mameise/Paramix-Studio/tree/main/v1'>mameise’s V1Emu</a>.</li>"
                       + "<li><b>Connection V3:</b> <a href='https://github.com/mameise/Paramix-Studio/tree/main/v3'>mameise’s V3Emu</a>, based on "
                       + "<a href='https://github.com/azya52/BrickEmuPy'>BrickEmuPy by azya52</a>.</li>"
-                      + "<li><b>Digimon Color:</b> <a href='https://github.com/mamedev/mame/tree/mame0289'>MAME 0.289 by the MAME developers</a>. "
+                      + "<li><b>Digimon Color:</b> Native GPCE4 core with a µ’nSP interpreter adapted from <a href='https://github.com/mamedev/mame/tree/mame0289'>MAME 0.289</a>. "
                       + "MAME’s Epson driver also served as a reference for the classic devices.</li>"
                       + "</ul>"
                       + "<h4>Libraries and references</h4>"
@@ -849,7 +849,7 @@ FocusScope {
                 }, digimon.hasFirmware("connectionv3") ? qsTr("In Library") : ""))
             }
         } else if (screen === "loading") {
-            rows.push(row(digimon.stopping ? qsTr("Saving device") : digimon.catchUpSeconds > 0 ?
+            rows.push(row(view.digimonCatchingUp ?
                           qsTr("Catching up · %1 s").arg(digimon.catchUpSeconds) : qsTr("Starting"), function() {}))
         } else if (screen === "library") {
             app.profiles.forEach(function(p) {

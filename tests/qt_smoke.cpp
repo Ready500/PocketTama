@@ -111,7 +111,7 @@ private slots:
             QTest::qWait(250);
             app.buttons(0);
             QTRY_VERIFY_WITH_TIMEOUT(frames.count() >= 3, 5000);
-            const auto savePath = folder.filePath("digimon/" + id + "/sta/" + id + "/auto.sta");
+            const auto savePath = folder.filePath("digimon/" + id + (id == "digicolr" ? "/gpce4.tamasave" : "/p1.tamasave"));
             QImage colorSavedFrame;
             if (id == "digicolr") {
                 app.save();
@@ -119,23 +119,8 @@ private slots:
                 colorSavedFrame = app.image();
             }
             if (app.monochrome()) {
-#ifdef Q_OS_WIN
-                // The Lua reader can hold the file open without delete sharing.
-                const auto input = QDir::toNativeSeparators(folder.filePath("digimon/" + id + "/buttons"));
-                const HANDLE reader = CreateFileW(reinterpret_cast<LPCWSTR>(input.utf16()), GENERIC_READ,
-                                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-                QVERIFY(reader != INVALID_HANDLE_VALUE);
-                for (int mask : {1, 0, 2, 0, 4, 0}) {
-                    app.buttons(mask);
-                    QTest::qWait(40);
-                }
-                CloseHandle(reader);
-                QVERIFY(app.running());
-                QVERIFY(app.property("notice").toString().isEmpty());
-#endif
                 app.save();
-                QTRY_VERIFY(QFileInfo::exists(folder.filePath("digimon/" + id + "/sta/" + id + "/auto.sta")));
+                QTRY_VERIFY(QFileInfo::exists(savePath));
                 app.setLcdShadow(false);
                 const QImage layer = app.image();
                 app.setLcdShadow(true);
@@ -174,7 +159,7 @@ private slots:
             QTRY_VERIFY(!app.busy());
             QVERIFY(app.property("notice").toString().isEmpty());
             if (app.monochrome())
-                QVERIFY(QFileInfo::exists(folder.filePath("digimon/" + id + "/sta/" + id + "/auto.sta")));
+                QVERIFY(QFileInfo::exists(savePath));
             for (int restart = 0; restart < 2; ++restart) {
                 started.clear();
                 app.start(id);
@@ -290,7 +275,7 @@ private slots:
         QCOMPARE(reopened.options().value("digimonBackdrop").toInt(), 0);
         QVERIFY(app.resetState("digimon"));
         QVERIFY(app.hasFirmware("digimon"));
-        QVERIFY(!QFileInfo::exists(folder.filePath("digimon/digimon/sta/digimon/auto.sta")));
+        QVERIFY(!QFileInfo::exists(folder.filePath("digimon/digimon/p1.tamasave")));
         QVERIFY(app.erase("digimon"));
         QVERIFY(!app.hasFirmware("digimon"));
     }
@@ -356,7 +341,7 @@ private slots:
             app.buttons(0);
             QTest::qWait(100);
             app.save();
-            const QString save = folder.filePath("digimon/" + id + "/sta/" + id + "/auto.sta");
+            const QString save = folder.filePath("digimon/" + id + "/p1.tamasave");
             QTRY_VERIFY(QFileInfo::exists(save));
             app.stop();
             QTRY_VERIFY(!app.busy());
@@ -593,34 +578,19 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(app.running(), 20000);
             app.stop();
             QTRY_VERIFY_WITH_TIMEOUT(!app.busy(), 12000);
-            const auto statePath = "digimon/" + id + (id == "connectionv3" ? "/connection.sta" : "/sta/" + id + "/auto.sta");
-            QFile state(folder.filePath(statePath));
-            QVERIFY(state.open(QIODevice::ReadWrite));
-            const auto oldTime = QDateTime::currentDateTimeUtc().addSecs(-5);
-            QVERIFY(state.setFileTime(oldTime, QFileDevice::FileModificationTime));
-            state.close();
+            const auto statePath = "digimon/" + id + (id == "connectionv3" ? "/connection.sta" :
+                                                      id == "digicolr" ? "/gpce4.tamasave" : "/p1.tamasave");
+            QVERIFY(QFileInfo::exists(folder.filePath(statePath)));
+            // Native snapshots store the wall-clock anchor inside the file.
+            QTest::qWait(5100);
             int peak = 0;
             const auto watch = connect(&app, &Digimon::changed, &app, [&] {
                 peak = qMax(peak, app.property("catchUpSeconds").toInt());
             });
             app.start(id);
             QTRY_VERIFY_WITH_TIMEOUT(peak >= 4, 10000);
-            if (id == "digicolr") {
-                QTRY_VERIFY_WITH_TIMEOUT(app.property("catchUpSeconds").toInt() <= 3, 15000);
-                QVERIFY(app.property("catchUpSeconds").toInt() > 0);
-                app.stop();
-                QTRY_VERIFY_WITH_TIMEOUT(!app.busy(), 12000);
-                const QDir saves(QFileInfo(state.fileName()).absolutePath());
-                const auto checkpoints = saves.entryList({"replay-*.sta"}, QDir::Files);
-                QCOMPARE(checkpoints.size(), 1);
-                QVERIFY(checkpoints.first().mid(7, checkpoints.first().size() - 11).toLongLong()
-                        > oldTime.toMSecsSinceEpoch() + 1000);
-                QCOMPARE(QFileInfo(state.fileName()).lastModified().toMSecsSinceEpoch(), oldTime.toMSecsSinceEpoch());
-                app.start(id);
-            }
             QTRY_COMPARE_WITH_TIMEOUT(app.property("catchUpSeconds").toInt(), 0, 30000);
             QTRY_VERIFY_WITH_TIMEOUT(app.running(), 12000);
-            QTRY_VERIFY(QFileInfo(state.fileName()).lastModified() > oldTime.addSecs(2));
             disconnect(watch);
             app.stop();
             QTRY_VERIFY_WITH_TIMEOUT(!app.busy(), 12000);
@@ -763,6 +733,43 @@ private slots:
         QCOMPARE(reopened.optionsFor("digimon/connectionv3").value("lcdShadow").toBool(), false);
     }
 
+    void nativeColorSession()
+    {
+        const auto roms = QString::fromLocal8Bit(qgetenv("TAMA_TEST_COLOR_ROMS"));
+        if (roms.isEmpty()) QSKIP("Digimon Color ROM probe disabled");
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        Digimon app(folder.path());
+        QSignalSpy frames(&app, &Digimon::frameChanged);
+        app.start("digicolr", QDir(roms).filePath("digicolr.zip"));
+        QVERIFY2(app.running(), qPrintable(app.property("notice").toString()));
+        QVERIFY(app.hasFirmware("digicolr"));
+        QCOMPARE(app.image().size(), QSize(96, 96));
+        QTRY_VERIFY_WITH_TIMEOUT(frames.count() >= 2, 10000);
+        for (int mask : {4, 1, 2, 4}) {
+            const int before = frames.count();
+            app.buttons(mask);
+            app.buttons(0);
+            QTRY_VERIFY_WITH_TIMEOUT(frames.count() > before, 4000);
+            QTest::qWait(180);
+        }
+        app.togglePause();
+        QVERIFY(app.property("paused").toBool());
+        const auto save = folder.filePath("digimon/digicolr/gpce4.tamasave");
+        app.save();
+        QVERIFY(QFileInfo(save).size() > 0);
+        app.stop();
+        QTest::qWait(1200);
+        app.start("digicolr");
+        QVERIFY2(app.running(), qPrintable(app.property("notice").toString()));
+        QVERIFY(app.property("catchUpSeconds").toInt() > 0);
+        QTRY_COMPARE_WITH_TIMEOUT(app.property("catchUpSeconds").toInt(), 0, 10000);
+        QVERIFY(app.running());
+        app.stop();
+        QVERIFY(app.resetState("digicolr"));
+        QVERIFY(!QFileInfo::exists(save));
+    }
+
     void colorStartupAudio()
     {
         if (qEnvironmentVariableIsEmpty("TAMA_TEST_AUDIO_LATENCY")) QSKIP("Audio probe disabled");
@@ -791,7 +798,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(app.running(), 15000);
         app.stop();
         QTRY_VERIFY_WITH_TIMEOUT(!app.busy(), 12000);
-        QFile state(folder.filePath("digimon/digimon/sta/digimon/auto.sta"));
+        QFile state(folder.filePath("digimon/digimon/p1.tamasave"));
         QVERIFY(state.open(QIODevice::ReadWrite));
         QVERIFY(state.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-4), QFileDevice::FileModificationTime));
         state.close();

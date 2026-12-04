@@ -1,12 +1,9 @@
 #include "digimon.h"
 #include "storage.h"
 #include "p1core.h"
-#include "../backends/digicolr/lcdprotocol.h"
+#include "gpce4.h"
 
 #include <QDir>
-#include <QCoreApplication>
-#include <QCryptographicHash>
-#include <QDateTime>
 #include <QDebug>
 #include <QAudioOutput>
 #include <QAudioDeviceInfo>
@@ -14,19 +11,12 @@
 #include <QFileInfo>
 #include <QDomDocument>
 #include <QPainter>
-#include <QProcessEnvironment>
-#include <QSaveFile>
-#include <QTemporaryDir>
 #include <QSvgRenderer>
 #include <QtEndian>
 #include <cmath>
 #include <algorithm>
 
 namespace {
-constexpr int StartupTimeoutMs = 45000;
-constexpr int FrameTimeoutMs = 10000;
-constexpr int ShutdownTimeoutMs = 8000;
-
 // Preserve the indices saved in existing device profiles.
 const QVector<QRgb> LcdPalette[] = {
     {}, {0x000000}, {0xa62e4a}, {0xe4b900}, {0x216c55}, {0xd65b12},
@@ -65,27 +55,6 @@ int indexOf(const QString &id)
     for (int i = 0; i < int(sizeof(ids) / sizeof(ids[0])); ++i)
         if (id == QLatin1String(ids[i])) return i;
     return -1;
-}
-
-bool copyFile(const QString &source, const QString &target)
-{
-    QFile in(source);
-    QSaveFile out(target);
-    if (!in.open(QIODevice::ReadOnly) || in.size() <= 0 || in.size() > 32 * 1024 * 1024 ||
-        !out.open(QIODevice::WriteOnly)) return false;
-    const QByteArray bytes = in.readAll();
-    return bytes.size() == in.size() && out.write(bytes) == bytes.size() && out.commit();
-}
-
-bool isEnglishColorArchive(const QString &path)
-{
-    // This exact archive contains the tested V1 English graphics and the
-    // original internal ROM. Other imports still go through MAME verification.
-    const auto expected = QByteArray::fromHex("4b34334c68e35abfd64ab52274245e58585cc534b8551142874aeff54933df81");
-    QFile archive(path);
-    if (!archive.open(QIODevice::ReadOnly)) return false;
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    return hash.addData(&archive) && hash.result() == expected;
 }
 
 QImage classicSymbols(const QByteArray &svg, bool classicTama)
@@ -128,147 +97,25 @@ QImage classicSymbols(const QByteArray &svg, bool classicTama)
     return image;
 }
 
-bool decodeSnapshot(const QByteArray &line, QImage &image, const QImage &symbols)
-{
-    const int widthEnd = line.indexOf(' ', 10);
-    const int heightEnd = line.indexOf(' ', widthEnd + 1);
-    if (widthEnd < 0 || heightEnd < 0) return false;
-    const int width = line.mid(10, widthEnd - 10).toInt();
-    const int height = line.mid(widthEnd + 1, heightEnd - widthEnd - 1).toInt();
-    if (width < 1 || width > 400 || height < 1 || height > 400) return false;
-    const int count = width * height * 4;
-    QByteArray compressed(4, '\0');
-    qToBigEndian<quint32>(count, reinterpret_cast<uchar *>(compressed.data()));
-    compressed += QByteArray::fromHex(line.mid(heightEnd + 1));
-    const QByteArray output = qUncompress(compressed);
-    if (output.size() != count) return false;
-    // The verified classic sets have a flat LCD substrate. Use the
-    // upper-left corner as the off level, including MAME's colour adjustment.
-    const auto *pixels = reinterpret_cast<const uchar *>(output.constData());
-    const int offLevel = qGreen(qFromLittleEndian<quint32>(pixels));
-    image = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
-    for (int y = 0; y < height; ++y) {
-        auto *row = reinterpret_cast<QRgb *>(image.scanLine(y));
-        for (int x = 0; x < width; ++x, pixels += 4) {
-            const int level = qGreen(qFromLittleEndian<quint32>(pixels));
-            const int alpha = offLevel > 0 ? qMax(0, (offLevel - level) * 255 / offLevel) : 0;
-            row[x] = qPremultiply(qRgba(37, 33, 32, alpha));
-        }
-    }
-    if (!symbols.isNull()) {
-        QPainter painter(&image);
-        painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
-        painter.setOpacity(0.25);
-        painter.drawImage(image.rect(), symbols);
-    }
-    return true;
-}
+
 }
 
 Digimon::Digimon(const QString &path) : root(path + "/digimon")
 {
-    engine = QString::fromLocal8Bit(qgetenv("TAMA_DIGIMON_ENGINE"));
-#ifdef Q_OS_WIN
-    if (engine.isEmpty()) engine = QCoreApplication::applicationDirPath() + "/engine/mame.exe";
-#else
-    if (engine.isEmpty()) engine = "/usr/libexec/harbour-tamaemu/mame";
-#endif
-    watchdog.setSingleShot(true);
-    inputRetry.setSingleShot(true);
-    inputRetry.setInterval(8);
-    connect(&inputRetry, &QTimer::timeout, this, &Digimon::sendInput);
     audioPump.setTimerType(Qt::PreciseTimer);
     audioPump.setInterval(4);
     connect(&audioPump, &QTimer::timeout, this, [this] {
-        if ((id == "digicolr" || usesEpsonCore()) && (phase == Booting || running())) renderColorAudio();
+        if (usesEpsonCore() && running()) renderColorAudio();
         pumpAudio();
     });
     connectionTimer.setTimerType(Qt::PreciseTimer);
     connectionTimer.setInterval(4);
-    connect(&connectionTimer, &QTimer::timeout, this, [this] { if (usesEpsonCore()) advanceP1(); else advanceConnection(); });
+    connect(&connectionTimer, &QTimer::timeout, this, [this] { if (colorCore) advanceColor(); else if (usesEpsonCore()) advanceP1(); else advanceConnection(); });
     connectionPaintTimer.setInterval(16);
-    connect(&connectionPaintTimer, &QTimer::timeout, this, [this] { if (usesEpsonCore()) paintP1(); else paintConnection(); });
-    connect(&watchdog, &QTimer::timeout, this, [this] {
-        switch (phase) {
-        case Checking: fail(tr("Digimon ROM verification timed out.")); break;
-        case Booting: fail(tr("The emulator core did not produce an LCD frame at startup.")); break;
-        case Playing: fail(tr("The emulator core stopped sending LCD updates.")); break;
-        case Stopping: fail(tr("The emulator core timed out while shutting down.")); break;
-        case Idle: break;
-        }
-    });
-    connect(&process, &QProcess::readyReadStandardOutput, this, &Digimon::receive);
-    connect(&process, &QProcess::readyReadStandardError, this, [this] {
-        const QByteArray output = process.readAllStandardError();
-        if (phase != Checking && !output.isEmpty()) qWarning("%s", output.constData());
-    });
-    connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-            qWarning() << "Digimon engine failed to start:" << process.errorString();
-            fail(tr("Could not start the emulator core."));
-        }
-    });
-    connect(&process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-            this, [this](int code, QProcess::ExitStatus status) {
-        watchdog.stop();
-        inputRetry.stop();
-        if (phase == Checking) {
-            if (status != QProcess::NormalExit || code != 0) {
-                fail(tr("The ROM archive does not match the selected device."));
-                return;
-            }
-            if (incoming && !copyFile(checkingPath, romPath(id))) {
-                fail(tr("Could not store the firmware."));
-                return;
-            }
-            incoming.reset();
-            launch();
-            return;
-        }
-        if (phase == Stopping && status == QProcess::NormalExit && code == 0) {
-            QDir saves(root + "/" + id + "/sta/" + id);
-            for (const QString &file : saves.entryList({"pending-replay-*.sta"}, QDir::Files)) {
-                bool valid = false;
-                const auto offset = file.mid(15, file.size() - 19).toLongLong(&valid);
-                if (!valid) continue;
-                const auto start = process.processEnvironment().value("DMC_REPLAY_START_MS").toLongLong();
-                const QString checkpoint = QStringLiteral("replay-%1.sta").arg(Storage::replayTimestamp(start, offset));
-                if (QFileInfo(saves.filePath(file)).size() > 32 && saves.rename(file, checkpoint)) {
-                    for (const QString &previous : saves.entryList({"replay-*.sta"}, QDir::Files))
-                        if (previous != checkpoint) saves.remove(previous);
-                }
-            }
-        }
-        incoming.reset();
-        audio.reset();
-        audioSink = nullptr;
-        audioPcm.clear();
-        audioPump.stop();
-        if (retrySleepReplay && phase != Stopping && phase != Idle) {
-            launch(false);
-            return;
-        }
-        if (phase != Stopping && phase != Idle) {
-            notice = tr("The emulator core exited (code %1).").arg(code);
-            qWarning() << notice << status;
-        }
-        phase = Idle;
-        if (applicationRunning && !suspendedDevice.isEmpty()) {
-            const auto resume = suspendedDevice;
-            suspendedDevice.clear();
-            start(resume);
-        } else emit changed();
-    });
+    connect(&connectionPaintTimer, &QTimer::timeout, this, [this] { if (colorCore) paintColor(); else if (usesEpsonCore()) paintP1(); else paintConnection(); });
 }
 
-Digimon::~Digimon()
-{
-    stop();
-    if (process.state() != QProcess::NotRunning && !process.waitForFinished(ShutdownTimeoutMs)) {
-        process.kill();
-        process.waitForFinished(1000);
-    }
-}
+Digimon::~Digimon() { stop(); }
 
 QVariantList Digimon::models() const
 {
@@ -311,21 +158,12 @@ bool Digimon::resetState(const QString &name)
 {
     if ((busy() && id == name) || !hasFirmware(name)) return false;
     const auto directory = root + "/" + name;
-    if (name == "connectionv3") {
-        const auto state = directory + "/connection.sta";
-        if (QFileInfo::exists(state) && !QFile::remove(state)) {
-            notice = tr("Could not reset the Connection save.");
-            emit changed();
-            return false;
-        }
-    }
-    if (name != "digicolr" && name != "connectionv3") {
-        const auto state = directory + "/p1.tamasave";
-        if (QFileInfo::exists(state) && !QFile::remove(state)) {
-            notice = tr("Could not reset the device save.");
-            emit changed();
-            return false;
-        }
+    const auto state = directory + "/" + (name == "digicolr" ? "gpce4.tamasave" :
+                                           name == "connectionv3" ? "connection.sta" : "p1.tamasave");
+    if (QFileInfo::exists(state) && !QFile::remove(state)) {
+        notice = tr("Could not reset the device save.");
+        emit changed();
+        return false;
     }
     for (const auto &data : {QStringLiteral("sta"), QStringLiteral("nvram")}) {
         QDir folder(root + "/" + name + "/" + data);
@@ -362,28 +200,16 @@ void Digimon::savePreview() const
 void Digimon::togglePause()
 {
     if (!running() || catchUpSeconds > 0) return;
-    if (isConnection() || usesEpsonCore()) {
-        paused = !paused;
-        if (paused) {
-            inputState = '0';
-            if (usesEpsonCore()) p1_keys(0);
-            connectionTimer.stop();
-            audioPcm.clear();
-        } else {
-            connectionTimeMs = connectionClock.elapsed();
-            connectionTimer.start();
-        }
+    paused = !paused;
+    if (paused) {
+        inputState = '0';
+        if (usesEpsonCore()) p1_keys(0);
+        colorInput.clear();
+        connectionTimer.stop();
+        audioPcm.clear();
     } else {
-        const auto path = root + "/" + id + "/pause-request";
-        if (paused) {
-            if (QFileInfo::exists(path) && !QFile::remove(path)) return;
-        } else {
-            buttons(0);
-            QSaveFile request(path);
-            if (!request.open(QIODevice::WriteOnly) || !request.commit()) return;
-            audioPcm.clear();
-        }
-        paused = !paused;
+        connectionTimeMs = connectionClock.elapsed();
+        connectionTimer.start();
     }
     emit changed();
 }
@@ -391,20 +217,16 @@ void Digimon::togglePause()
 void Digimon::save()
 {
     if (!running()) return;
-    if (usesEpsonCore()) { saveP1(); return; }
-    if (isConnection()) { saveConnection(); return; }
-    QSaveFile request(root + "/" + id + "/save-request");
-    if (!request.open(QIODevice::WriteOnly) || !request.commit()) {
-        notice = tr("Could not request a device save.");
-        emit changed();
-    }
+    if (colorCore) saveColor();
+    else if (usesEpsonCore()) saveP1();
+    else if (isConnection()) saveConnection();
 }
 
 void Digimon::setApplicationRunning(bool running)
 {
     if (applicationRunning == running) return;
     applicationRunning = running;
-    if (!running && (phase == Playing || phase == Booting)) {
+    if (!running && this->running()) {
         suspendedDevice = id;
         stop();
     } else if (running && phase == Idle && !suspendedDevice.isEmpty()) {
@@ -418,222 +240,18 @@ void Digimon::start(const QString &name, const QString &file)
 {
     const int model = indexOf(name);
     if (busy() || model < 0) return;
-    if (name == "digicolr" && !QFileInfo(engine).isExecutable()) {
-        fail(tr("The native LCD emulator core is missing."));
-        return;
-    }
     if (!QDir().mkpath(root + "/roms") || !QDir().mkpath(root + "/" + name)) {
         fail(tr("Could not create the device data folder."));
         return;
     }
     id = name;
+    canKeepDisplayOn = false;
     title = QLatin1String(names[model]);
     catchUpSeconds = 0;
     notice.clear();
     if (usesEpsonCore()) { startP1(file); return; }
     if (isConnection()) { startConnection(file); return; }
-    process.setWorkingDirectory(root + "/" + name);
-    checkingPath = romPath(name);
-    if (!file.isEmpty()) {
-        incoming.reset(new QTemporaryDir(root + "/import-XXXXXX"));
-        checkingPath = incoming->path() + "/" + name + ".zip";
-        if (!incoming->isValid() || !copyFile(file, checkingPath)) {
-            fail(tr("Could not read the firmware archive."));
-            return;
-        }
-        if (name == "digicolr" && isEnglishColorArchive(checkingPath)) {
-            if (!copyFile(checkingPath, romPath(name))) {
-                fail(tr("Could not store the firmware."));
-                return;
-            }
-            incoming.reset();
-            launch();
-            return;
-        }
-    } else if (!hasFirmware(name)) {
-        fail(tr("Select a matching ROM archive first."));
-        return;
-    } else {
-        launch();
-        return;
-    }
-    phase = Checking;
-    watchdog.start(StartupTimeoutMs);
-    process.start(engine, {"-noreadconfig", "-verifyroms", name, "-rompath", QFileInfo(checkingPath).absolutePath()});
-    emit changed();
-}
-
-void Digimon::launch(bool allowSleepReplay)
-{
-    retrySleepReplay = false;
-    const bool color = id == "digicolr";
-    const QString directory = root + "/" + id;
-    canKeepDisplayOn = color && isEnglishColorArchive(romPath(id));
-    QFile::remove(directory + "/save-request");
-    QFile::remove(directory + "/pause-request");
-    QFile script(color ? ":/digimon/color.lua" : ":/digimon/classic.lua");
-    QFile catchup(":/digimon/catchup.lua");
-    QFile englishPatch(":/digimon/classic-english.lua");
-    const bool translateClassic = !color && !isClassicTama();
-    QSaveFile target(directory + "/host.lua");
-    QFile input(directory + "/buttons");
-    const char initialInput[] = {'0', canKeepDisplayOn && keepDisplayOn ? '1' : '0'};
-    const int initialSize = color ? 2 : 1;
-    if (!script.open(QIODevice::ReadOnly) || !catchup.open(QIODevice::ReadOnly) ||
-        !target.open(QIODevice::WriteOnly) || target.write(catchup.readAll()) <= 0 ||
-        (translateClassic && (!englishPatch.open(QIODevice::ReadOnly) ||
-                              target.write(englishPatch.readAll()) <= 0)) ||
-        target.write(script.readAll()) <= 0 || !target.commit() ||
-        !input.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
-        input.write(initialInput, initialSize) != initialSize || !input.flush()) {
-        fail(tr("Could not prepare the device session."));
-        return;
-    }
-    input.close();
-    inputState = '0';
-    prepareAudio();
-    auto environment = QProcessEnvironment::systemEnvironment();
-    environment.insert("DMC_ASYNC_INPUT", "1");
-    const QDir saves(directory + "/sta/" + id);
-    QString slot = "auto";
-    qint64 timestamp = QFileInfo(saves.filePath("auto.sta")).lastModified().toMSecsSinceEpoch();
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    {
-        for (const QString &file : saves.entryList({"pending-replay-*.sta"}, QDir::Files))
-            QFile::remove(saves.filePath(file));
-        for (const QString &file : saves.entryList({"replay-*.sta"}, QDir::Files)) {
-            bool valid = false;
-            const qint64 checkpoint = file.mid(7, file.size() - 11).toLongLong(&valid);
-            if (valid && checkpoint > timestamp && checkpoint <= now && QFileInfo(saves.filePath(file)).size() > 32) {
-                timestamp = checkpoint;
-                slot = QFileInfo(file).completeBaseName();
-            }
-        }
-    }
-    const double debt = Storage::applicationDebt(now, timestamp);
-    environment.insert("DMC_SAVE_SLOT", slot);
-    environment.insert("DMC_REPLAY_START_MS", QString::number(timestamp));
-    environment.insert("DMC_CATCHUP_SECONDS", QString::number(debt, 'f', 3));
-    environment.remove("DMC_SLEEP_REPLAY");
-    environment.remove("DMC_ALLOW_LCD_IDLE_PATCH");
-    if (canKeepDisplayOn) environment.insert("DMC_ALLOW_LCD_IDLE_PATCH", "1");
-    if (color) {
-        bool sessionFilesCleared = true;
-        for (const QString &extension : {QStringLiteral("ready"), QStringLiteral("plan"), QStringLiteral("ack")}) {
-            const QString path = directory + "/dmc-replay-v1." + extension;
-            if (QFile::exists(path) && !QFile::remove(path)) sessionFilesCleared = false;
-        }
-        if (allowSleepReplay && sessionFilesCleared && debt >= 120 && canKeepDisplayOn)
-            environment.insert("DMC_SLEEP_REPLAY", "1");
-    }
-    if (color && debt > 0) environment.insert("TAMAEMU_TIMER_A_SPARSE", "1");
-    environment.insert("DMC_LIVE_AUDIO_RATE", QString::number(audioRate));
-    if (color) environment.insert("DMC_HOST_PWM", "1");
-#ifdef TAMA_SAILFISH
-    environment.insert("SDL_VIDEODRIVER", "dummy");
-#endif
-    process.setProcessEnvironment(environment);
-    pending.clear();
-    lcd = QImage();
-    symbols = QImage();
-    classicLcd = QImage();
-    classicSegments.clear();
-    phase = Booting;
-    QStringList options{id, "-rompath", root + "/roms", "-noreadconfig", "-skip_gameinfo",
-                        "-video", "none", "-sound", "none",
-                        "-noautoframeskip", "-frameskip", "0", "-throttle", "-norefreshspeed",
-                        "-autoboot_delay", "0", "-autoboot_script", "host.lua"};
-    if (!color) options << "-noautosave" << "-snapsize" << "320x310"
-                        << "-samplerate" << QString::number(audioRate);
-    watchdog.start(StartupTimeoutMs);
-    process.start(engine, options);
-    if (color && audioSink) audioPump.start();
-    emit frameChanged();
-    emit changed();
-}
-
-void Digimon::receive()
-{
-    const QByteArray bytes = process.readAllStandardOutput();
-    if (phase != Playing && phase != Booting) return;
-    pending += bytes;
-    int end;
-    while ((end = pending.indexOf('\n')) >= 0) {
-        const QByteArray line = pending.left(end).trimmed();
-        pending.remove(0, end + 1);
-        if (line == "DMC REPLAY RETRY" && id == "digicolr") {
-            retrySleepReplay = process.processEnvironment().value("DMC_SLEEP_REPLAY") == "1";
-            continue;
-        }
-        if (line.startsWith("DMC CATCHUP ")) {
-            watchdog.start(FrameTimeoutMs);
-            const int seconds = line.mid(12).toInt();
-            if (seconds == 0 && monochrome() && audio) {
-                // Re-arm a native output that had no PCM during the replay.
-                audioPump.stop();
-                audioPcm.clear();
-                audioFilter.reset();
-                audio->reset();
-                audioSink = audio->start();
-            }
-            if (catchUpSeconds != seconds) {
-                catchUpSeconds = seconds;
-                emit changed();
-            }
-            continue;
-        }
-        if (line == DigimonLcd::Keep) {
-            if (phase == Playing) watchdog.start(FrameTimeoutMs);
-            continue;
-        }
-        if (line.startsWith("DMC BEEP ")) {
-            beep(line.mid(9));
-            continue;
-        }
-        if (line.startsWith("DMC PCM ")) {
-            playClassicAudio(line.mid(8));
-            continue;
-        }
-        if (id == "digicolr" && line.startsWith("DMC PWM ")) {
-            bool ok = false;
-            const int reload = line.mid(8).toInt(&ok);
-            if (ok && reload >= 0 && reload < 65536) {
-                renderColorAudio();
-                const double frequency = reload ? 24000000.0 / (65536 - reload) : 0;
-                colorAudioTone = frequency > 0 && frequency < audioRate / 2.0;
-                if (colorAudioTone) colorAudioFrequency = frequency;
-            }
-            continue;
-        }
-        if (phase == Booting && monochrome() && line.startsWith("DMC SVG ")) {
-            const auto svg = QByteArray::fromHex(line.mid(8));
-            prepareClassicSymbols(svg);
-            prepareClassicSegments(svg);
-            if (symbols.isNull()) qWarning("Digimon: could not read LCD symbols");
-            continue;
-        }
-        const bool snapshot = line.startsWith("DMC IMAGE ");
-        const bool segments = monochrome() && line.startsWith("DMC SEGMENTS ");
-        if (!segments && !snapshot && !line.startsWith(DigimonLcd::FramePrefix) &&
-            !line.startsWith(DigimonLcd::RowsPrefix) && line != DigimonLcd::Black) continue;
-        const bool valid = segments ? drawClassicSegments(line.mid(13)) :
-                           snapshot ? decodeSnapshot(line, classicLcd, symbols) :
-                           DigimonLcd::updateLcd(line, lcd);
-        if (!valid) {
-            fail(tr("The emulator core sent invalid LCD data."));
-            return;
-        }
-        if (snapshot || segments) lcd = classicDisplay();
-        watchdog.start(FrameTimeoutMs);
-        ++frame;
-        emit frameChanged();
-        if (phase == Booting) {
-            phase = Playing;
-            emit changed();
-            emit started();
-        }
-    }
-    if (pending.size() > 1400000) fail(tr("The LCD data exceeds the size limit."));
+    startColor(file);
 }
 
 QImage Digimon::image() const
@@ -828,25 +446,6 @@ QImage Digimon::classicDisplay() const
     return image;
 }
 
-void Digimon::sendInput()
-{
-    // Update the input file in place because Windows readers can block renames.
-    // Color sessions carry the LCD policy in a second byte.
-    QFile file(root + "/" + id + "/buttons");
-    const char packet[] = {inputState, canKeepDisplayOn && keepDisplayOn ? '1' : '0'};
-    const int size = id == "digicolr" ? 2 : 1;
-    if (!file.open(QIODevice::ReadWrite | QIODevice::Unbuffered) || file.write(packet, size) != size)
-        inputRetry.start();
-    else inputRetry.stop();
-}
-
-void Digimon::setKeepDisplayOn(bool enabled)
-{
-    if (keepDisplayOn == enabled) return;
-    keepDisplayOn = enabled;
-    if (canKeepDisplayOn && (phase == Booting || phase == Playing)) sendInput();
-}
-
 void Digimon::setVolume(int percent)
 {
     const int level = qBound(0, percent, 100);
@@ -854,14 +453,6 @@ void Digimon::setVolume(int percent)
     soundLevel = level;
     if (audio) audio->setVolume(soundLevel / 100.0);
     emit volumeChanged();
-}
-
-void Digimon::playClassicAudio(const QByteArray &packet)
-{
-    if (paused || packet.isEmpty() || packet.size() > audioRate || packet.size() % 4) return;
-    if (testToneQueued && !audioPcm.isEmpty()) return;
-    testToneQueued = false;
-    queueAudio(QByteArray::fromHex(packet), 150);
 }
 
 void Digimon::renderColorAudio()
@@ -978,7 +569,8 @@ void Digimon::pumpAudio()
         return;
     }
     if (audioPcm.isEmpty()) {
-        if (id != "digicolr" || phase == Stopping) audioPump.stop();
+        if (!usesEpsonCore()) audioPump.stop();
+        testToneQueued = false;
         return;
     }
     const int frameBytes = audioChannels * 2;
@@ -1016,19 +608,6 @@ void Digimon::testSound()
     emit changed();
 }
 
-void Digimon::beep(const QByteArray &arguments)
-{
-    const auto values = arguments.split(' ');
-    const int reload = values.value(0).toInt();
-    const int duration = values.value(1).toInt();
-    if (values.size() != 2 || reload < 1 || reload > 65535 || duration < 1 || duration > 1000000)
-        return;
-    const double frequency = 24000000.0 / (65536 - reload);
-    const int samples = int(qint64(duration) * audioRate / 1000000);
-    if (frequency >= audioRate / 2 || samples < 1) return;
-    queueAudio(tonePcm(frequency, samples));
-}
-
 QByteArray Digimon::tonePcm(double frequency, int samples) const
 {
     QByteArray pcm(samples * 2, '\0');
@@ -1042,7 +621,8 @@ QByteArray Digimon::tonePcm(double frequency, int samples) const
 
 void Digimon::buttons(int mask)
 {
-    if (phase != Playing || paused || (usesEpsonCore() && catchUpSeconds > 0)) return;
+    if (!running() || paused || catchUpSeconds > 0) return;
+    if (colorCore) { colorInput.setMask(uint8_t(mask & 7)); return; }
     const char next = "0123456789abcdef"[mask & (id == "tamaang" ? 15 : 7)];
     if (inputState == next) return;
     inputState = next;
@@ -1050,48 +630,41 @@ void Digimon::buttons(int mask)
         p1_keys(unsigned(mask) & (id == "tamaang" ? 15u : 7u));
         return;
     }
-    if (!isConnection()) sendInput();
 }
 
 void Digimon::stop()
 {
-    if (phase == Idle || phase == Stopping) return;
+    if (!running()) return;
     savePreview();
-    QFile::remove(root + "/" + id + "/pause-request");
+    connectionTimer.stop();
+    connectionPaintTimer.stop();
+    save();
     paused = false;
+    audioPump.stop();
     if (audio) audio->stop();
-    if (isConnection() || usesEpsonCore()) {
-        connectionTimer.stop();
-        connectionPaintTimer.stop();
-        if (usesEpsonCore()) saveP1();
-        else saveConnection();
-        audioPump.stop();
-        audioPcm.clear();
-        audioSink = nullptr;
-        audio.reset();
-        connectionRom.clear();
-        phase = Idle;
-        emit changed();
-        return;
-    }
-    const bool graceful = phase == Playing || phase == Booting;
-    phase = Stopping;
-    watchdog.start(ShutdownTimeoutMs);
+    audioPcm.clear();
+    audioSink = nullptr;
+    audio.reset();
+    connectionRom.clear();
+    colorCore.reset();
+    colorInput.clear();
+    catchUpSeconds = 0;
+    phase = Idle;
     emit changed();
-    if (graceful) {
-        inputState = 'q';
-        sendInput();
-    } else process.kill();
 }
 
 void Digimon::fail(const QString &message)
 {
     notice = message;
-    watchdog.stop();
-    inputRetry.stop();
-    incoming.reset();
+    connectionTimer.stop();
+    connectionPaintTimer.stop();
+    audioPump.stop();
     if (audio) audio->stop();
-    phase = process.state() == QProcess::NotRunning ? Idle : Stopping;
-    if (phase == Stopping) process.kill();
+    audioSink = nullptr;
+    audio.reset();
+    audioPcm.clear();
+    colorCore.reset();
+    catchUpSeconds = 0;
+    phase = Idle;
     emit changed();
 }

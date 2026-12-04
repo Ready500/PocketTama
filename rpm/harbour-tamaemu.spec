@@ -21,7 +21,7 @@ Requires:   nemo-qml-plugin-dbus-qt5
 Requires:   libkeepalive
 
 %description
-Native Qt Quick application with S1C33 and MAME Digimon backends.
+Native Qt Quick application with integrated Tamagotchi and Digimon cores.
 All firmware and required ROM artwork are supplied by the user.
 
 %prep
@@ -33,13 +33,10 @@ All firmware and required ROM artwork are supplied by the user.
 
 %install
 %qmake5_install
-install -Dm755 engine/tamaemu-mame %{buildroot}%{_libexecdir}/harbour-tamaemu/mame
 
 %files
-%license LICENSE
-%license engine/COPYING
+%license LICENSE backends/digicolr/LICENSE.unspdefs
 %doc README.md THIRD_PARTY_NOTICES.md
 %{_bindir}/harbour-tamaemu
-%{_libexecdir}/harbour-tamaemu
 %{_datadir}/applications/harbour-tamaemu.desktop
 %{_datadir}/icons/hicolor/86x86/apps/harbour-tamaemu.png

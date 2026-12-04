@@ -6,10 +6,4 @@
         <file>qml/TapMenu.qml</file>
         <file>qml/FaceplateHologram.qml</file>
     </qresource>
-    <qresource prefix="/digimon">
-        <file alias="color.lua">backends/digicolr/host.lua</file>
-        <file alias="catchup.lua">backends/digimon-classic/catchup.lua</file>
-        <file alias="classic.lua">backends/digimon-classic/host.lua</file>
-        <file alias="classic-english.lua">backends/digimon-classic/english.lua</file>
-    </qresource>
 </RCC>

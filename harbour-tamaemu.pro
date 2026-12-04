@@ -7,7 +7,7 @@ QMAKE_CFLAGS += -std=gnu11 -fno-strict-aliasing
 DEFINES += LINK_LEAD_US=1500
 INCLUDEPATH += vendor/core vendor/dlc
 SOURCES += src/main.cpp src/controller.cpp src/worker.cpp src/storage.cpp src/session.c src/digimon.cpp
-HEADERS += src/controller.h src/worker.h src/storage.h src/session.h src/jobs.h src/digimon.h src/audiosmoothing.h backends/digicolr/lcdprotocol.h
+HEADERS += src/controller.h src/worker.h src/storage.h src/session.h src/jobs.h src/digimon.h src/audiosmoothing.h
 RESOURCES += qml.qrc
 exists(qml-local-artwork.qrc): RESOURCES += qml-local-artwork.qrc
 

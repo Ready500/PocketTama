@@ -18,3 +18,6 @@ SOURCES += $$PWD/src/p1core.c $$PWD/src/p1.cpp \
            $$PWD/vendor/miniz/miniz.c $$PWD/vendor/miniz/miniz_tinfl.c \
            $$PWD/vendor/miniz/miniz_tdef.c $$PWD/vendor/miniz/miniz_zip.c
 HEADERS += $$PWD/src/p1core.h
+
+include($$PWD/backends/digicolr/gpce4.pri)
+SOURCES += $$PWD/src/digimoncolor.cpp

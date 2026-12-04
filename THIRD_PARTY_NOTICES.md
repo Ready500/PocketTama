@@ -18,12 +18,17 @@ includes the Qt runtime and plugins it needs. Firmware
 and Android binaries are not distributed. Tamagotchi is a trademark of its
 respective owner. This port is independent of Bandai, Commodore and Jolla.
 
-The native Digimon executable is built from
-[MAME 0.289](https://github.com/mamedev/mame/tree/mame0289), using the
-`generalplus_gpce4` driver for Digimon Color. The earlier classic backend used
-`hh_e0c6200`, which remains an implementation reference. The RPM includes MAME's
-COPYING file. LCD artwork required by the classic ROM sets is supplied
-by the user together with the firmware.
+Earlier PocketTama releases used the MAME 0.289 `generalplus_gpce4` driver
+for Digimon Color. The MAME `hh_e0c6200` driver served as a reference for the
+classic devices. Users supply classic LCD artwork with their firmware archives.
+
+The standalone GPCE4 core's µ’nSP interpreter is adapted from
+[MAME 0.289's interpreter](https://github.com/mamedev/mame/tree/mame0289/src/devices/cpu/unsp)
+by Segher Boessenkool, Ryan Holtz and David Haywood, under GPL-2.0-or-later.
+The GPCE4 and board wiring were modeled using the corresponding MAME
+reference driver. The µ’nSP flag and segmented-address definitions in
+`backends/digicolr/unsp.h` are adapted from Ryan Holtz's BSD-3-Clause
+`unspdefs.h`. See `backends/digicolr/LICENSE.unspdefs`.
 
 The native Tamagotchi Connection V3 core comes from
 [Paramix-Studio V3Emu](https://github.com/mameise/Paramix-Studio/tree/b114ca49ea1d5a15b11776be0af9563bcff77798/v3),

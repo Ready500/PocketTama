@@ -1,16 +1,16 @@
 #pragma once
 #include "audiosmoothing.h"
+#include "buttoninput.h"
 
 #include <QImage>
 #include <QElapsedTimer>
 #include <QObject>
-#include <QProcess>
 #include <QTimer>
 #include <QVariantList>
 #include <QVector>
 #include <memory>
 
-class QTemporaryDir;
+class Gpce4;
 class QAudioOutput;
 
 class Digimon : public QObject
@@ -23,7 +23,6 @@ class Digimon : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool running READ running NOTIFY changed)
     Q_PROPERTY(bool paused MEMBER paused NOTIFY changed)
-    Q_PROPERTY(bool stopping READ stopping NOTIFY changed)
     Q_PROPERTY(bool canKeepDisplayOn MEMBER canKeepDisplayOn NOTIFY changed)
     Q_PROPERTY(bool monochrome READ monochrome NOTIFY changed)
     Q_PROPERTY(bool connection READ isConnection NOTIFY changed)
@@ -41,7 +40,6 @@ public:
     bool isClassicTama() const;
     bool busy() const { return phase != Idle; }
     bool running() const { return phase == Playing; }
-    bool stopping() const { return phase == Stopping; }
     bool isConnection() const { return id == QStringLiteral("connectionv3"); }
     bool monochrome() const { return !isConnection() && !id.isEmpty() && id != QStringLiteral("digicolr"); }
     void setApplicationRunning(bool running);
@@ -57,7 +55,7 @@ public:
     Q_INVOKABLE void setLcdColor(int choice);
     Q_INVOKABLE void setLcdShadow(bool enabled);
     Q_INVOKABLE void setAudioSmoothing(bool enabled);
-    Q_INVOKABLE void setKeepDisplayOn(bool enabled);
+    Q_INVOKABLE void setKeepDisplayOn(bool enabled) { keepDisplayOn = enabled; }
     Q_INVOKABLE void testSound();
     Q_INVOKABLE void savePreview() const;
     Q_INVOKABLE void save();
@@ -73,12 +71,8 @@ signals:
     void started();
 
 private:
-    enum Phase { Idle, Checking, Booting, Playing, Stopping };
+    enum Phase { Idle, Playing };
     void fail(const QString &message);
-    void launch(bool allowSleepReplay = true);
-    void receive();
-    void beep(const QByteArray &arguments);
-    void playClassicAudio(const QByteArray &packet);
     void queueAudio(const QByteArray &mono, int maximumMs = 40);
     void pumpAudio();
     void renderColorAudio();
@@ -98,19 +92,23 @@ private:
     void prepareClassicSymbols(const QByteArray &svg);
     bool drawClassicSegments(const QByteArray &bits);
     QByteArray tonePcm(double frequency, int samples) const;
-    void sendInput();
     QString romPath(const QString &id) const;
-    QString root, engine, id, title, notice, checkingPath;
-    std::unique_ptr<QTemporaryDir> incoming;
+    void startColor(const QString &file);
+    void advanceColor();
+    void paintColor();
+    void saveColor();
+    QString root, id, title, notice;
+    std::unique_ptr<Gpce4> colorCore;
+    DigimonButtonInput colorInput;
+    QByteArray colorRomId;
+    qint64 colorTicks = 0, colorSaveMs = 0, colorAudioRemainder = 0;
+    quint64 colorRevision = 0;
+    bool colorSaveValid = true;
     std::unique_ptr<QAudioOutput> audio;
-    QProcess process;
-    QTimer watchdog;
-    QTimer inputRetry;
     Phase phase = Idle;
     bool applicationRunning = true;
     bool paused = false;
     QString suspendedDevice;
-    QByteArray pending;
     QTimer audioPump;
     QTimer connectionTimer;
     QTimer connectionPaintTimer;
@@ -127,7 +125,6 @@ private:
     qint64 connectionTimeMs = 0;
     qint64 connectionDebtMs = 0;
     int catchUpSeconds = 0;
-    bool retrySleepReplay = false;
     bool connectionSaveValid = true;
     bool lcdShadow = true;
     bool english = true;
