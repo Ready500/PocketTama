@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PocketTama
+Exec=harbour-tamaemu
+Icon=harbour-tamaemu
+Categories=Game;Emulator;
+Terminal=false
+
+[X-Sailjail]
+OrganizationName=org.tamaemu
+ApplicationName=CallbackEdition
+Permissions=Audio;Documents;Downloads;RemovableMedia

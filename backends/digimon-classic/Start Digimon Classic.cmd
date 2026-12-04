@@ -1,0 +1,21 @@
+@echo off
+setlocal
+pushd "%~dp0" || exit /b 1
+echo 1. Digital Monster Ver. 1 ^(1997^)
+echo 2. Digital Monster Ver. 2 ^(1998^)
+echo 3. Digital Monster Ver. 3 ^(1998^)
+choice /c 123 /n /m "Version: "
+set "model="
+if "%errorlevel%"=="1" set "model=digimon"
+if "%errorlevel%"=="2" set "model=digimonv2"
+if "%errorlevel%"=="3" set "model=digimonv3"
+if not defined model exit /b 2
+"mame\mame.exe" -verifyroms %model% -rompath roms
+if errorlevel 1 (
+    echo The %model% ROM set is missing or does not match MAME 0.289.
+    pause
+    exit /b 1
+)
+echo A: Left Ctrl   B: Left Alt   C: Space   Input settings: Tab
+"mame\mame.exe" %model% -rompath roms -window -skip_gameinfo -autosave
+exit /b %errorlevel%

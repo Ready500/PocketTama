@@ -1,0 +1,45 @@
+<RCC>
+    <qresource prefix="/digimon">
+        <file alias="backgrounds/0.png">backends/digimon-classic/backgrounds/0.png</file>
+        <file alias="backgrounds/1.png">backends/digimon-classic/backgrounds/1.png</file>
+        <file alias="backgrounds/2.png">backends/digimon-classic/backgrounds/2.png</file>
+        <file alias="backgrounds/3.png">backends/digimon-classic/backgrounds/3.png</file>
+        <file alias="backgrounds/4.png">backends/digimon-classic/backgrounds/4.png</file>
+        <file alias="backgrounds/5.png">backends/digimon-classic/backgrounds/5.png</file>
+        <file alias="backgrounds/6.png">backends/digimon-classic/backgrounds/6.png</file>
+        <file alias="backgrounds/7.png">backends/digimon-classic/backgrounds/7.png</file>
+    </qresource>
+    <qresource prefix="/connection">
+        <file alias="icons.png">backends/connection-v3/connection_icons.png</file>
+        <file alias="angel-icons.png">backends/connection-v3/angel-icons.png</file>
+    </qresource>
+    <qresource prefix="/tama/backgrounds">
+        <file alias="Gen_1-3/gen_1.png">backends/connection-v3/backgrounds/Gen_1-3/gen_1.png</file>
+        <file alias="Gen_1-3/gen_2.png">backends/connection-v3/backgrounds/Gen_1-3/gen_2.png</file>
+        <file alias="Gen_1-3/angel.png">backends/connection-v3/backgrounds/Gen_1-3/angel.png</file>
+        <file alias="Gen_1-3/rdy500_1.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_1.png</file>
+        <file alias="Gen_1-3/rdy500_2.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_2.png</file>
+        <file alias="Gen_1-3/rdy500_3.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_3.png</file>
+        <file alias="Gen_1-3/rdy500_4.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_4.png</file>
+        <file alias="Gen_1-3/rdy500_5.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_5.png</file>
+        <file alias="Gen_1-3/rdy500_6.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_6.png</file>
+        <file alias="Gen_1-3/rdy500_7.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_7.png</file>
+        <file alias="Gen_1-3/rdy500_8.png">backends/connection-v3/backgrounds/Gen_1-3/rdy500_8.png</file>
+        <file alias="connection/akai.png">backends/connection-v3/backgrounds/connection/akai.png</file>
+        <file alias="connection/rdy500_butterfly.png">backends/connection-v3/backgrounds/connection/rdy500_butterfly.png</file>
+        <file alias="connection/rdy500_clouds.png">backends/connection-v3/backgrounds/connection/rdy500_clouds.png</file>
+        <file alias="connection/rdy500_forest.png">backends/connection-v3/backgrounds/connection/rdy500_forest.png</file>
+        <file alias="connection/rdy500_nature_gift.png">backends/connection-v3/backgrounds/connection/rdy500_nature_gift.png</file>
+        <file alias="connection/rdy500_planets.png">backends/connection-v3/backgrounds/connection/rdy500_planets.png</file>
+        <file alias="connection/rdy500_sky.png">backends/connection-v3/backgrounds/connection/rdy500_sky.png</file>
+    </qresource>
+    <qresource prefix="/tama/faceplates">
+        <file alias="35c86163_original.png">backends/connection-v3/faceplates/35c86163_original.png</file>
+        <file alias="4cdd847f_original.png">backends/connection-v3/faceplates/4cdd847f_original.png</file>
+        <file alias="a02015cd_original.png">backends/connection-v3/faceplates/a02015cd_original.png</file>
+        <file alias="cdc6cae7_original.png">backends/connection-v3/faceplates/cdc6cae7_original.png</file>
+        <file alias="d8000770_original.png">backends/connection-v3/faceplates/d8000770_original.png</file>
+        <file alias="dca28926_original.png">backends/connection-v3/faceplates/dca28926_original.png</file>
+        <file alias="de1a3c3f_original.png">backends/connection-v3/faceplates/de1a3c3f_original.png</file>
+    </qresource>
+</RCC>

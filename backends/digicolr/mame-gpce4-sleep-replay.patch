@@ -1,0 +1,84 @@
+diff --git a/src/devices/cpu/unsp/unsp.cpp b/src/devices/cpu/unsp/unsp.cpp
+index 5855cf5..728a85b 100644
+--- a/src/devices/cpu/unsp/unsp.cpp
++++ b/src/devices/cpu/unsp/unsp.cpp
+@@ -576,10 +576,66 @@ void unsp_device::execute_run()
+ 		return hash;
+ 	};
+ 
++	static const bool sleep_replay = std::getenv("DMC_SLEEP_REPLAY") &&
++		std::string_view(machine().system().name) == "digicolr";
++	// The host clears these files before spawning this process.
++	static const bool replay_ready = [&]
++	{
++		if (sleep_replay)
++			if (FILE *ready = std::fopen("dmc-replay-v1.ready", "w"))
++				return std::fclose(ready) == 0;
++		return false;
++	}();
++	static int replay_boundary = -1;
++	static int replay_mode = 0;
++	static long long replay_delay = 0;
++	static bool replay_phase_applied = false;
++
+ 	while (m_core->m_icount >= 0)
+ 	{
+ 		
+ 		const uint32_t delay_pc = UNSP_LPC;
++		if (replay_ready && idle_batch)
++		{
++			if (replay_phase_applied)
++			{
++				if (FILE *ack = std::fopen("dmc-replay-v1.ack", "w"))
++					std::fclose(ack);
++				replay_phase_applied = false;
++			}
++
++			if (delay_pc == 0x005376 || delay_pc == 0x005c3b)
++			{
++				const int second = read16(0x0cad);
++				const int minute = int(read16(0x0caf)) * 60 + int(read16(0x0cae));
++				const int boundary = (minute + 1) % 1440;
++				if (delay_pc == 0x005376 && second == 59 && replay_boundary != boundary)
++				{
++					replay_boundary = boundary;
++					replay_mode = 0;
++					if (FILE *plan = std::fopen("dmc-replay-v1.plan", "r"))
++					{
++						int target;
++						if (std::fscanf(plan, "%d %d %lld", &target, &replay_mode, &replay_delay) != 3 ||
++							target != boundary || (replay_mode != 1 && replay_mode != 2) ||
++							replay_delay <= 0 || replay_delay > 700000000000000LL)
++							replay_mode = 0;
++						std::fclose(plan);
++					}
++				}
++				if ((replay_mode == 1 && delay_pc == 0x005376) ||
++					(replay_mode == 2 && delay_pc == 0x005c3b && second == 0 && minute == replay_boundary))
++				{
++					replay_mode = 0;
++					replay_phase_applied = true;
++					std::remove("dmc-replay-v1.plan");
++					spin_until_time(attotime(0, replay_delay));
++					// The scheduler delay and the CPU clock lattice must both advance.
++					offset_replay_phase(attotime(0, replay_delay % 10416666666LL));
++					return;
++				}
++			}
++		}
+ 		if (idle_batch && (delay_pc == 0x5251 || delay_pc == 0x5376 || (third_delay && delay_pc == 0x2301d5)) && m_core->m_icount >= min_delay_cycles &&
+ 			!m_core->m_sirq && !m_core->m_irq && !m_core->m_fiq &&
+ 			m_core->m_r[REG_BP] >= 0x0900 && m_core->m_r[REG_BP] <= 0x0fff &&
+diff --git a/src/emu/diexec.h b/src/emu/diexec.h
+index b40ef75..a62f9db 100644
+--- a/src/emu/diexec.h
++++ b/src/emu/diexec.h
+@@ -194,6 +194,8 @@ public:
+ 	device_execute_interface &execute() { return *this; }
+ 
+ protected:
++	void offset_replay_phase(attotime offset) { m_localtime += offset; }
++
+ 	// clock and cycle information getters
+ 	virtual u64 execute_clocks_to_cycles(u64 clocks) const noexcept;
+ 	virtual u64 execute_cycles_to_clocks(u64 cycles) const noexcept;
