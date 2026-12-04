@@ -3,7 +3,7 @@
 When I saw the Commodore Callback Phone, my mind immediatly went to Tamagotchi's. Playing these old-school devices on a "retro" inspired phone seems like a no brainer to me. 
 I’m building this native, offline app for the Commodore Callback (Sailfish OS) and Windows x64, including VMs. Testing on a physical Callback is obviously still pending (Device hasn't been shipped yet. Hurry up commodore! :D )
 
-[Download for Windows x64 (ZIP)](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc50/PocketTama-0.2.0-RC50-Windows-x64.zip)
+[Download for Windows x64 (ZIP)](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc51/PocketTama-0.2.0-RC51-Windows-x64.zip)
 
 ## Get started
 
