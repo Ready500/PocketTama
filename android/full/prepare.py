@@ -60,9 +60,18 @@ for path in (src/'src').iterdir():
     if path.name=='worker.cpp':
         s=s.replace('    if (bytes.isEmpty() || QFileInfo::exists(path)', '''    if(path.startsWith("content://")){
         QFile out(path);
-        if(!bytes.isEmpty() && out.open(QIODevice::WriteOnly|QIODevice::Truncate) && out.write(bytes)==bytes.size() && out.flush())
-            emit message(tr("Save exported."));
-        else emit message(tr("Export failed."));
+        if(bytes.isEmpty() || !out.open(QIODevice::WriteOnly|QIODevice::Truncate) ||
+           out.write(bytes)!=bytes.size() || !out.flush()){
+            emit message(tr("Export failed. Keep your original save."));
+            return;
+        }
+        out.close();
+        QFile check(path);
+        if(!check.open(QIODevice::ReadOnly))
+            emit message(tr("Save written. Provider does not allow verification."));
+        else if(check.read(bytes.size()+1)!=bytes || check.error()!=QFileDevice::NoError)
+            emit message(tr("Export verification failed. Keep your original save."));
+        else emit message(tr("Save exported and verified."));
         return;
     }
     if (bytes.isEmpty() || QFileInfo::exists(path)''')
@@ -84,6 +93,7 @@ put('qml.qrc',qrc)
 for name in re.findall(r'<file>(.*?)</file>',qrc):
     s=(src/name).read_text(encoding='utf8')
     if name.endswith('Emulator.qml'):
+        s=s.replace('qsTr("Quit")','qsTr("Return to Home")').replace('if (quitToHome && deviceActive) resumeDevice()', 'if (deviceActive) resumeDevice()')
         choice=s[s.index('                        else if (purpose === "pix")'):s.index('                    }, f.directory ?')]
         s=splice(s,'    function browse(task)', '    function exporting()',Path('mobile.qml.inc').read_text()+choice+'    }\n')
         s=s.replace('if (nativeMenus)\n                rows.push(row(qsTr("Care Notifications")','if (true)\n                rows.push(row(qsTr("Care Notifications")').replace('if (nativeMenus && pix.cameras.length)','if (pix.cameras.length)').replace('if (nativeMenus) rows.push(row(qsTr("Camera status")','rows.push(row(qsTr("Camera status")')
@@ -103,7 +113,7 @@ for name in re.findall(r'<file>(.*?)</file>',qrc):
 template=Path(os.environ['QT_ANDROID'])/'src/android/templates'
 manifest=(template/'AndroidManifest.xml').read_text()
 manifest=manifest.replace('org.qtproject.example','org.ready500.pockettama').replace('org.qtproject.qt.android.bindings.QtActivity','org.ready500.pockettama.Host').replace('android:screenOrientation="unspecified"','android:screenOrientation="portrait"')
-manifest=manifest.replace('-- %%INSERT_VERSION_CODE%% --','13703').replace('-- %%INSERT_VERSION_NAME%% --','0.2.0-RC137-android3').replace('-- %%INSERT_APP_NAME%% --','PocketTama').replace('-- %%INSERT_APP_ICON%% --','@drawable/pockettama')
+manifest=manifest.replace('-- %%INSERT_VERSION_CODE%% --','13704').replace('-- %%INSERT_VERSION_NAME%% --','0.2.0-RC137-android4').replace('-- %%INSERT_APP_NAME%% --','PocketTama').replace('-- %%INSERT_APP_ICON%% --','@drawable/pockettama')
 manifest=manifest.replace('<!-- %%INSERT_PERMISSIONS -->','\n'.join('<uses-permission android:name="android.permission.'+p+'"/>' for p in ['CAMERA','POST_NOTIFICATIONS','WAKE_LOCK','FOREGROUND_SERVICE','FOREGROUND_SERVICE_SPECIAL_USE'])+'\n<uses-feature android:name="android.hardware.camera.any" android:required="false"/>')
 manifest=re.sub(r'android:allowBackup="[^"]*"','',manifest)
 manifest=manifest.replace('android:requestLegacyExternalStorage="true"','android:allowBackup="false"').replace('</activity>','''<meta-data android:name="android.app.background_running" android:value="true"/>

@@ -19,7 +19,14 @@
     readonly property int runMode: app.options.background && (pixActive || app.loaded || digimon.running) ? (smartSleep ? 1 : 2) : 0
     readonly property bool holdScreen: !!app.options.keepScreenOn
     readonly property bool allowCalls: !!app.options.notify
-    function refreshAndroid() { mobile.options(runMode,holdScreen,allowCalls) }
+    function refreshAndroid() {
+        app.setDisplayOn(mobile.interactive())
+        mobile.options(runMode,holdScreen,allowCalls)
+    }
+    Connections {
+        target: mobile
+        function onScreenChanged() { app.setDisplayOn(mobile.interactive()) }
+    }
     onRunModeChanged: refreshAndroid()
     onHoldScreenChanged: refreshAndroid()
     onAllowCallsChanged: refreshAndroid()

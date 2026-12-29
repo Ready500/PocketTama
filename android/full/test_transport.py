@@ -45,11 +45,18 @@ def launch(fw,save,park):
     assert result==[0] and frames and pcm and save.exists()
     assert not park or (replay and replay[-1]==0 and max(replay)>=2)
     assert all(abs((b[0]-a[0])*1000-(b[1]-a[1]))<=1000 for a,b in zip(ticks,ticks[1:]))
+    return ticks[0],ticks[-1]
 with tempfile.TemporaryDirectory() as tmp:
     for archive,entry in [('tamapix.zip','25q64.u5'),('tamagotchi-pix.zip','fw_pix_wave2_v3.BIN'),('tamagotchi-pix.zip','fw_pix_party.BIN')]:
         with zipfile.ZipFile(Path(sys.argv[3])/archive) as z:
             fw=Path(tmp)/entry
             fw.write_bytes(z.read(entry))
         save=fw.with_suffix('.tamasave')
-        launch(fw,save,True)
-        launch(fw,save,False)
+        _,last=launch(fw,save,True)
+        # Restore from a separate location, including RTC and flash companions.
+        restored=Path(tmp)/"restored"/save.name
+        restored.parent.mkdir(exist_ok=True)
+        for part in save.parent.glob(save.name+"*"):
+            (restored.parent/part.name).write_bytes(part.read_bytes())
+        first,_=launch(fw,restored,False)
+        assert first[0]>=last[0] and first[1]>=last[1],(first,last)

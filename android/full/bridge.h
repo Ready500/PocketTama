@@ -41,6 +41,11 @@ private:
 class Mobile : public QObject {
     Q_OBJECT
 public:
+    Mobile();
+    ~Mobile() override;
+    Q_INVOKABLE void minimize();
+    Q_INVOKABLE bool interactive();
+    Q_SIGNAL void screenChanged();
     Q_INVOKABLE void pick(QString purpose);
     Q_INVOKABLE QString take();
     Q_INVOKABLE void options(int mode,bool keep,bool notify);

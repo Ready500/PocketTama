@@ -13,7 +13,9 @@ void PixDevice::connectCamera(){
         lastShot=now;
         auto img=frame.toImage();
         if(img.isNull())return;
-        if(img.width()>img.height())img=img.transformed(QTransform().rotate(selected>=0 && devices.at(selected).position()==QCameraDevice::FrontFace?270:90));
+        // toImage applies the surface format. Apply the per-frame display rotation once.
+        const int angle=static_cast<int>(frame.rotation());
+        if(angle)img=img.transformed(QTransform().rotate(angle));
         img=img.scaled(320,240,Qt::KeepAspectRatioByExpanding,Qt::FastTransformation);
         img=img.copy((img.width()-320)/2,(img.height()-240)/2,320,240).convertToFormat(QImage::Format_RGB32);
         QByteArray packed(320*240*2,Qt::Uninitialized);

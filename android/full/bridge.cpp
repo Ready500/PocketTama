@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QEventLoop>
 #include <QTimer>
+#include <QMutex>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -72,6 +73,20 @@ bool PixPipe::waitForFinished(int ms){
 PixPipe::~PixPipe(){if(sock>=0)::close(sock);}
 
 static constexpr auto hostClass="org/ready500/pockettama/Host";
+static QMutex screenMutex;
+static Mobile *screenTarget=nullptr;
+Mobile::Mobile(){QMutexLocker lock(&screenMutex); screenTarget=this;}
+Mobile::~Mobile(){QMutexLocker lock(&screenMutex); screenTarget=nullptr;}
+extern "C" JNIEXPORT void JNICALL Java_org_ready500_pockettama_Host_displayChanged(JNIEnv*,jclass){
+    QMutexLocker lock(&screenMutex);
+    if(screenTarget) QMetaObject::invokeMethod(screenTarget,"screenChanged",Qt::QueuedConnection);
+}
+bool Mobile::interactive(){
+    return QJniObject::callStaticMethod<jboolean>(hostClass,"interactive","()Z");
+}
+void Mobile::minimize(){
+    QJniObject::callStaticMethod<void>(hostClass,"minimize","()V");
+}
 void Mobile::pick(QString purpose){
     QJniObject::callStaticMethod<void>(hostClass,"pick","(Ljava/lang/String;)V",QJniObject::fromString(purpose).object<jstring>());
 }

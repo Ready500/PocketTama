@@ -32,7 +32,7 @@ Window {
                 width: Math.max(1, safe.width / scale)
                 height: Math.max(1, safe.height / scale)
                 pixelRatio: Screen.devicePixelRatio * scale
-                onQuitRequested: window.close()
+                onQuitRequested: mobile.minimize()
             }
         }
     }
