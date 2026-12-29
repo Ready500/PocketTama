@@ -1,0 +1,23 @@
+# PocketTama for Android
+
+[Download RC137 Preview 03](https://github.com/Ready500/PocketTama/releases/tag/android-v0.2.0-rc137-preview03) for Android 9 or later on ARM64. The [Callback RPM](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc137) has its own release.
+
+Install the APK over Preview 02 to retain app data. Back up your saves before testing. Open **V-Pet Library → ☰ → New V-Pet** and import your own matching firmware. No firmware is included.
+
+Camera access is used for Pix photos. Allow notifications for care calls. Android may delay background checks during deep sleep. Forced background operation can increase battery use. This is a debug-signed test build. Camera operation was reported on a tablet with Preview 02. Preview 03 adapts the layout to the available screen area.
+
+## Build on Windows
+
+Use PowerShell 7, Python 3, JDK 17, Gradle 8.14.3, CMake 3.31, Ninja, Android SDK 36 with Build Tools 36.0.0, NDK 27.2.12479018 and Qt 6.10.3 for Windows and Android ARM64 with Multimedia and SVG. Gradle downloads Chaquopy 17 and Python 3.13 dependencies.
+
+Set JAVA_HOME, ANDROID_HOME, ANDROID_NDK_ROOT, QT_HOST_PATH and QT_ANDROID to the respective installation directories. QT_ANDROID points to the android_arm64_v8a kit. Add Java, Python, Gradle, CMake, Ninja and the Qt host bin directory to PATH. From the repository root run each command in a fresh shell or use the following block.
+
+~~~powershell
+$root = $PWD.Path
+& "$root/android/full/build.ps1"
+& "$root/android/full/deploy.ps1"
+Set-Location $root
+python android/full/check_apk.py android/build/portqt/android-build/build/outputs/apk/debug/android-build-debug.apk
+~~~
+
+The build uses the shared RC137 sources and generates Qt 6 adapters under android/build. The Android activity, service and document picker are in full/Host.java. The Pix worker uses a local socket to communicate with Qt. Run android/full/test_layout.ps1 after building for the offscreen layout checks. A local debug key cannot update an APK signed with a different key.

@@ -1,14 +1,16 @@
 # PocketTama
 
-I wanted to carry my Tamagotchi and Digimon on a phone that feels a little like the devices I grew up with. PocketTama runs their firmware offline on the **Commodore Callback** with Sailfish OS.
+I wanted to carry my Tamagotchi and Digimon on a phone that feels a little like the devices I grew up with. PocketTama runs their firmware offline on the **Commodore Callback** with Sailfish OS. An Android preview is available for ARM64 phones and tablets.
 
 **[Download RC137 for Callback · aarch64 RPM](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc137/harbour-pockettama-0.2.0-0.137.rc137.aarch64.rpm)** · [Release notes](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc137) · [Build from source](docs/BUILD.md)
 
-> **Firmware required.** Bring your own firmware for each model. The app and this repository contain no device firmware. Install the RPM, open **V-Pet Library → ☰ → New V-Pet**, choose the matching device and import its file. Keep that file in place.
+**[Download Android RC137 Preview 03 · ARM64 APK](https://github.com/Ready500/PocketTama/releases/download/android-v0.2.0-rc137-preview03/PocketTama-RC137-Android-Preview03-arm64.apk)** · [Android setup and source](android/README.md)
+
+> **Firmware required.** Bring your own firmware for each model. The app and this repository contain no device firmware. Install the RPM or APK, open **V-Pet Library → ☰ → New V-Pet**, choose the matching device and import its file. Keep that file in place.
 
 ## Features
 
-- **Pix camera** — Take photos in-game with the Callback’s front or rear camera. You can mirror the selfie view, too.
+- **Pix camera** — Take photos in-game with the front or rear camera. You can mirror the selfie view, too.
 - **Pix care notifications** — Get a local alert when your pet is hungry or wants to play. Turn reminders on or off for each pet.
 - **Pix clock sync** — Match the in-game clock to your phone, or leave sync off if your pet keeps different hours.
 - **Background play** — Smart checks in periodically while your Pix sleeps. Forced asks Sailfish to keep the app awake. Off pauses background play.
