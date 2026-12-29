@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "emulationspeed.h"
 #include "storage.h"
 #include <QAudioDeviceInfo>
 #include <QCryptographicHash>
@@ -62,8 +63,17 @@ void Worker::resetClock()
 
 void Worker::open(const QString &directory, const QString &model, bool fresh, bool compensate)
 {
-    const QByteArray rom = Storage::read(directory + "/rom.bin", PS_ROM_SIZE);
+    QByteArray rom = Storage::read(directory + "/rom.bin", PS_ROM_SIZE);
+    const auto identity = QCryptographicHash::hash(rom, QCryptographicHash::Sha256);
     const auto *device = device_find(model.toUtf8().constData());
+    if (fresh && device) {
+        // The firmware reads its progress from the last 8 KiB boot sector.
+        // iD and +Color use the high bank, P's, iD L and 4U the low bank.
+        // Preserve the original image, ROM identity, DLC and reset vectors.
+        const int offset = device->rom_size == 0x400000 ? 0x3fe000 : 0xe000;
+        if (rom.size() >= offset + 0x2000)
+            std::fill_n(rom.data() + offset, 0x2000, char(0xff));
+    }
     auto next = std::make_unique<TamaSession>();
     if (!tama_open(next.get(), device, reinterpret_cast<const uint8_t *>(rom.constData()), rom.size())) {
         emit openFailed();
@@ -75,7 +85,7 @@ void Worker::open(const QString &directory, const QString &model, bool fresh, bo
     catchUp = compensate;
     session = std::move(next);
     folder = directory;
-    romId = QCryptographicHash::hash(rom, QCryptographicHash::Sha256);
+    romId = identity;
     static const struct { const char *model; const char *sha256; } supportedIdlePatches[] = {
         {"ps", "2e61d0606de60108bd43a565daadd867684d587dbdcbca47b74c48dcbe3c4657"},
         {"id", "1f8202c77f952524fec841e978b142bcb6c627225b1e761f00058c2be6901d48"},
@@ -110,11 +120,15 @@ void Worker::open(const QString &directory, const QString &model, bool fresh, bo
     shownDebt = -1;
     offlinePending = pending;
     resetClock();
-    if (fresh) save(true);
+    if (fresh) save(false);
     paint();
     resetAudio(true);
     updateTimer();
     emit sessionChanged(true, QString::fromUtf8(device->title), canKeepDisplayOn);
+    if (offlinePending >= FrameTime) {
+        shownDebt = int(std::ceil(offlinePending));
+        emit catchUpChanged(shownDebt);
+    }
 }
 
 bool Worker::restore(TamaSession &target, const QByteArray &bytes, double &debt)
@@ -156,6 +170,31 @@ QByteArray Worker::stateBytes(const TamaSession &source, double debt) const
     return Storage::snapshot(romId,
         QByteArray::fromRawData(reinterpret_cast<const char *>(core.rom), int(core.dev.rom_size)),
         state, QDateTime::currentMSecsSinceEpoch(), debt);
+}
+
+void Worker::hardwareReset()
+{
+    if (!session || writesBlocked || offlinePending >= FrameTime) return;
+    const auto &e = session->core;
+    auto next = std::make_unique<TamaSession>();
+    const auto snapshot = stateBytes(*session, 0);
+    if (snapshot.isEmpty() || !Storage::write(folder + "/game.tamasave.pre-reset", snapshot) ||
+        !tama_open(next.get(), &e.dev, e.rom, e.dev.rom_size)) {
+        emit message(tr("Could not reset the device. Current state retained."));
+        return;
+    }
+    tama_close(session.get());
+    session = std::move(next);
+    pending = offlinePending = 0;
+    buttons = 0;
+    careIndex = session->core.tone_ev_w;
+    firstCareTone = -1;
+    lastCareCall = -10;
+    lastFrame = {};
+    resetClock();
+    resetAudio(!paused && foreground());
+    paint();
+    updateTimer();
 }
 
 void Worker::save(bool report)
@@ -218,6 +257,9 @@ bool Worker::activateImported(std::unique_ptr<TamaSession> candidate, const QByt
     tama_close(session.get());
     session = std::move(candidate);
     pending = offlinePending = debt;
+    buttons = 0;
+    shownDebt = debt >= FrameTime ? int(std::ceil(debt)) : 0;
+    emit catchUpChanged(shownDebt);
     careIndex = session->core.tone_ev_w;
     firstCareTone = -1;
     lastCareCall = -10;
@@ -240,13 +282,14 @@ void Worker::shutdown()
         session.reset();
     }
     pending = offlinePending = 0;
+    wakeFrames = 0;
     buttons = 0;
     paused = false;
 }
 
 void Worker::setButtons(int mask)
 {
-    buttons = mask & 7;
+    buttons = offlinePending >= FrameTime ? 0 : mask & 7;
     if (session && foreground() && !paused)
         periph_buttons(&session->core, uint8_t(buttons));
 }
@@ -299,10 +342,10 @@ void Worker::setPaused(bool value)
 
 void Worker::setAgeSpeed(int multiplier)
 {
-    switch (multiplier) {
-    case 2: case 4: case 10: case 30: ageSpeed = multiplier; break;
-    default: ageSpeed = 1; break;
-    }
+    if (ageSpeed == emulationSpeed(multiplier)) return;
+    accumulateTime(bootMillis(time));
+    ageSpeed = emulationSpeed(multiplier);
+    updateTimer();
 }
 
 void Worker::setOptions(bool runBackground, bool compensate, bool autoSave, int level, bool smoothing, bool keepDisplay)
@@ -331,8 +374,8 @@ void Worker::updateTimer()
         return;
     }
     const bool running = foreground() || background;
-    const int delay = running && offlinePending > CatchUpThreshold ? CatchUpIntervalMs :
-                      foreground() ? 8 : background ? 16 : 250;
+    const int delay = running && (offlinePending >= FrameTime || (foreground() && !ageSpeed)) ? CatchUpIntervalMs :
+                      foreground() ? 4 : background ? 16 : 250;
     if (!timer->isActive() || timer->interval() != delay) timer->start(delay);
 }
 
@@ -342,11 +385,25 @@ void Worker::accumulateTime(qint64 now)
     previous = now;
     if (!session || paused) return;
     const bool running = foreground() || background;
-    if (running)
+    if (!running) {
+        // While suspended only record time. Replay starts on return.
+        if (catchUp) {
+            pending = std::min(Storage::MaxPending, pending + elapsed);
+            offlinePending = std::min(pending, offlinePending + elapsed);
+        }
+        return;
+    }
+    // A replay has a fixed target, independent of host performance or
+    // the configured live multiplier. No second queue of live frames.
+    if (offlinePending >= FrameTime) return;
+    const bool fast = foreground() && ageSpeed != 1;
+    if (fast)
+        pending += std::min(std::max(0.0, 0.5 - pending), elapsed * ageSpeed);
+    else
         pending = std::min(Storage::MaxPending, pending + (catchUp ? elapsed : std::min(elapsed, 0.1)));
     // Delayed foreground ticks still belong to live play. Replaying those ticks
     // with the offline core would suppress input and audio during a minigame.
-    if (catchUp && running && !foreground() && elapsed > CatchUpThreshold)
+    if (catchUp && !foreground() && elapsed > CatchUpThreshold)
         offlinePending = std::min(pending, offlinePending + elapsed);
 }
 
@@ -356,19 +413,26 @@ void Worker::advance()
     accumulateTime(now);
     if (!session || paused || (!foreground() && !background)) return;
 
-    const bool catching = offlinePending > CatchUpThreshold;
-    // Scale only the RTC. Offline replay always consumes real elapsed app time.
-    session->core.rtc_mult = catching ? 1 : ageSpeed;
+    const bool catching = offlinePending >= FrameTime;
+    const int speed = catching ? 0 : foreground() ? ageSpeed : 1;
+    const bool fast = speed != 1;
+    const bool unlimited = !speed && !catching;
+    if (catching) buttons = wakeFrames = 0;
+    session->core.rtc_mult = 1;
     session->core.no_sleep = canKeepDisplayOn && keepDisplayOn && foreground() && !catching;
-    if (catching && audio) resetAudio(false);
-    if (!catching && !audio && !audioUnavailable && foreground() && volume) resetAudio(true);
-    const int limit = catching ? CatchUpBatchFrames : 16;
+    if ((catching || fast) && audio) resetAudio(false);
+    if (!catching && !fast && !audio && !audioUnavailable && foreground() && volume) resetAudio(true);
+    const int limit = catching || fast ? CatchUpBatchFrames : 16;
     const qint64 budget = catching ? CatchUpBudgetNs : 8'000'000;
     const qint64 start = time.nsecsElapsed();
-    for (int i = 0; i < limit && pending >= FrameTime;) {
+    int i = 0;
+    for (; i < limit && (unlimited || pending >= FrameTime);) {
         const int frames = catching ? std::min(6, int(offlinePending / FrameTime)) : 1;
+        if (buttons || session->core.lcd.sleep_out) wakeFrames = 0;
+        const bool wake = !catching && foreground() && wakeFrames > 0;
+        if (wake) --wakeFrames;
         const bool stepped = catching ? tama_catchup_frames(session.get(), unsigned(frames)) :
-                             tama_frame(session.get(), uint8_t(foreground() ? buttons : 0));
+                             tama_frame(session.get(), uint8_t(wake ? 2 : foreground() ? buttons : 0));
         if (!stepped) {
             timer->stop();
             resetAudio(false);
@@ -376,16 +440,24 @@ void Worker::advance()
                              .arg(session->core.pc, 8, 16, QChar('0')));
             return;
         }
-        pending -= frames * FrameTime;
+        if (!unlimited) pending -= frames * FrameTime;
         offlinePending = std::max(0.0, offlinePending - frames * FrameTime);
         i += frames;
         checkCareCall();
-        if ((catching && offlinePending <= CatchUpThreshold) || time.nsecsElapsed() - start >= budget) break;
+        if ((catching && offlinePending < FrameTime) || time.nsecsElapsed() - start >= budget) break;
     }
 
-    const int debt = offlinePending > CatchUpThreshold ? int(std::ceil(offlinePending)) : 0;
-    const int paintInterval = foreground() ? (catching ? CatchUpPaintIntervalMs : 16) : 1000;
-    if (displayOn && (now - lastPaint >= paintInterval || (shownDebt > 0 && debt == 0))) {
+    if (catching && offlinePending < FrameTime) {
+        previous = bootMillis(time);
+        // Use the ordinary B input on live frames only. Never force LCD
+        // registers or send a confirmation during initial panel setup.
+        if (session->core.lcd.ramwr_bytes && !session->core.lcd.sleep_out)
+            wakeFrames = 4;
+    }
+    const int debt = offlinePending >= FrameTime ? int(std::ceil(offlinePending)) : 0;
+    const int paintInterval = foreground() ? (catching ? CatchUpPaintIntervalMs : fast ? 33 : 16) : 1000;
+    const bool liveFrame = i > 0 && foreground() && !catching && !fast;
+    if (displayOn && (liveFrame || now - lastPaint >= paintInterval || (shownDebt > 0 && debt == 0))) {
         if (!debt) paint();
         lastPaint = now;
         if (debt != shownDebt) {
@@ -418,7 +490,7 @@ void Worker::resetAudio(bool start)
     sink = nullptr;
     queuedAudio.clear();
     audioFilter.reset();
-    if (!start || !foreground() || paused || !session || volume == 0 || offlinePending > CatchUpThreshold) return;
+    if (!start || !foreground() || paused || !session || volume == 0 || offlinePending >= FrameTime) return;
     QAudioFormat format;
     format.setCodec("audio/pcm");
     format.setChannelCount(1);
@@ -487,7 +559,8 @@ void Worker::renderAudio()
             if (tone && frequency >= 20 && frequency <= 20000) {
                 phase += frequency / SampleRate;
                 if (phase >= 1) phase -= 1;
-                sample = phase < 0.5 ? 9000 : -9000;
+                // Square wave peak equals RMS. Match the other piezo renderers.
+                sample = phase < 0.5 ? 5600 : -5600;
             }
             pcm.append(char(quint16(sample) & 255));
             pcm.append(char(quint16(sample) >> 8));

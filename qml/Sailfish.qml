@@ -1,22 +1,29 @@
 import QtQuick 2.6
 import QtQuick.Window 2.2
-import Sailfish.Silica 1.0
+
 import Nemo.Notifications 1.0
 import Nemo.DBus 2.0
 import Nemo.KeepAlive 1.2
 
-ApplicationWindow {
+Rectangle {
     id: window
-    allowedOrientations: Orientation.Portrait
+    color: "black"
     DisplayBlanking {
         preventBlanking: app.options.keepScreenOn && Qt.application.state === Qt.ApplicationActive
     }
+    property bool smartSleep: app.options.background && !app.options.forcedBackground
+                              && pix.running && !pix.parked && !pix.paused && pix.alarmWaiting
+    Loader {
+        id: heartbeat
+        active: window.smartSleep
+        source: "PixHeartbeat.qml"
+    }
     KeepAlive {
-        enabled: app.options.background
+        enabled: app.options.background && (!window.smartSleep || heartbeat.status !== Loader.Ready)
     }
     Notification {
         id: attention
-        appName: "TamaEmu"
+        appName: "Pocket Tama"
         summary: qsTr("Your Tamagotchi needs attention")
         body: app.model
         appIcon: "harbour-tamaemu"
@@ -24,6 +31,22 @@ ApplicationWindow {
     Connections {
         target: app
         onCareRequested: attention.publish()
+    }
+    Notification {
+        id: pixAttention
+        appName: "Pocket Tama"
+        appIcon: "harbour-tamaemu"
+    }
+    Connections {
+        target: pix
+        onCareCall: {
+            if (app.options.notify) {
+                pixAttention.summary = pix.model
+                pixAttention.body = hungerSeconds && happinessSeconds ? qsTr("I'm hungry and want to play!")
+                    : hungerSeconds ? qsTr("I'm hungry!") : qsTr("Let's play!")
+                pixAttention.publish()
+            }
+        }
     }
     DBusInterface {
         bus: DBus.SystemBus
@@ -41,38 +64,19 @@ ApplicationWindow {
         Component.onCompleted: call("get_display_status", undefined,
                                     function(state) { app.setDisplayOn(state !== "off") })
     }
-    initialPage: Component {
-        Page {
-            Emulator {
-                anchors.fill: parent
-                pixelRatio: Screen.devicePixelRatio
-                quitToHome: true
-                onQuitRequested: window.deactivate()
-            }
-        }
+    Loader {
+        active: pix.previewToken > 0
+        source: "SailfishCamera.qml"
+        onStatusChanged: if (status === Loader.Error)
+            pix.previewFailed(pix.previewToken, qsTr("Preview unavailable"))
     }
-    cover: Component {
-        CoverBackground {
-            Image {
-                anchors.centerIn: parent
-                width: Math.min(parent.width, parent.height) * 0.8
-                height: width
-                fillMode: Image.PreserveAspectFit
-                source: parent.status === Cover.Active && app.displayOn && app.loaded && app.frame ?
-                            "image://lcd/current?" + app.frame : ""
-                smooth: false
-                cache: false
-            }
-            Label {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                truncationMode: TruncationMode.Fade
-                text: app.loaded ? app.model : "TamaEmu"
-            }
-        }
+    // The Callback Silica page stack supplies its own softkey strip.
+    Emulator {
+        anchors.fill: parent
+        pixelRatio: Screen.devicePixelRatio
+        nativeMenus: true
+        quitToHome: true
+        pixDpadShutter: true
+        onQuitRequested: window.Window.window.showMinimized()
     }
 }
-
-
-

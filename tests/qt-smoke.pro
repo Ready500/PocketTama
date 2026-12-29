@@ -11,3 +11,6 @@ HEADERS += ../src/controller.h ../src/worker.h ../src/digimon.h ../src/audiosmoo
 RESOURCES += ../qml.qrc
 exists(../qml-local-artwork.qrc): RESOURCES += ../qml-local-artwork.qrc
 include(../core.pri)
+
+SOURCES += ../src/pixdevice.cpp ../src/pixcamera.cpp
+HEADERS += ../src/pixdevice.h ../src/pixcamera.h

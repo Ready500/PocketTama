@@ -15,7 +15,12 @@ namespace {
 QVariantList defaultBindings()
 {
     return {int(Qt::Key_1), int(Qt::Key_2), int(Qt::Key_3),
-            int(Qt::Key_Asterisk), int(Qt::Key_NumberSign), int(Qt::Key_0), int(Qt::Key_F6)};
+            int(Qt::Key_Asterisk), int(Qt::Key_NumberSign), int(Qt::Key_0), int(Qt::Key_F6),
+#ifdef TAMA_SAILFISH
+            int(Qt::Key_Back), int(Qt::Key_MenuKB)};
+#else
+            int(Qt::Key_F1), int(Qt::Key_F2)};
+#endif
 }
 }
 
@@ -25,18 +30,36 @@ Controller::Controller(const QString &path, QObject *parent)
 {
     preferences = {{"mode", 1}, {"touch", true}, {"label", true}, {"volume", 70},
                    {"mute", false}, {"background", false}, {"keepScreenOn", false},
+                   {"pixSync", false}, {"forcedBackground", false},
                    {"autosave", true}, {"notify", false}, {"debug", false}, {"audioSmoothing", false}, {"keepDisplayOn", false},
                    {"digimonBackdrop", 0}, {"tamaConnectionBackdrop", 0}, {"tamaClassicBackdrop", -1}, {"backdropIntensity", 90}, {"lcdShadow", true}, {"lcdColor", 0},
-                   {"digimonEnglish", true}, {"ageSpeed", 1}, {"faceplate", QStringLiteral("4cdd847f_original")}, {"faceplateHolographic", true}, {"bindings", defaultBindings()}};
+                   {"mirrorSelfieCamera", true},
+                   {"digimonEnglish", true}, {"speedFix", true}, {"fastForward", 1}, {"faceplate", QStringLiteral("4cdd847f_original")}, {"bindings", defaultBindings()}};
     for (auto it = preferences.begin(); it != preferences.end(); ++it)
         it.value() = settings.value(it.key() == "background" ? QStringLiteral("confirmedBackground") : it.key(), it.value());
     auto keys = preferences.value("bindings").toList();
     const auto defaults = defaultBindings();
-    if (keys.size() == defaults.size() - 1) {
-        const auto key = defaults.last();
+    // INI lists may come back as strings. QML indexOf compares Qt key codes strictly.
+    for (auto &key : keys) key = key.toInt();
+    while (keys.size() < defaults.size()) {
+        const auto key = defaults.at(keys.size());
         keys.append(keys.contains(key) ? QVariant(int(Qt::Key_unknown)) : key);
-        preferences["bindings"] = keys;
     }
+#ifdef TAMA_SAILFISH
+    // Older versions saved desktop shortcuts even on the phone.
+    if (keys[7].toInt() == Qt::Key_Back && keys[8].toInt() == Qt::Key_Menu)
+        keys[8] = int(Qt::Key_MenuKB);
+    for (int i = 0; i < 7; ++i) {
+        const int key = keys[i].toInt();
+        if (key == Qt::Key_F1 || key == Qt::Key_F2) keys[i] = int(Qt::Key_unknown);
+    }
+    for (int i = 7; i <= 8; ++i) {
+        if (keys[i].toInt() != Qt::Key_F1 && keys[i].toInt() != Qt::Key_F2) continue;
+        const int other = i == 7 ? 8 : 7;
+        keys[i] = keys[other] == defaults[i] ? defaults[other] : defaults[i];
+    }
+#endif
+    preferences["bindings"] = keys;
     library = settings.value("profiles").toList();
     devicePreferences = settings.value("deviceOptions").toMap();
     lastPet = settings.value("lastPet", settings.value("current").toString().isEmpty()
@@ -127,7 +150,7 @@ void Controller::applyOptions()
     const int volume = values.value("mute").toBool() ? 0 : values.value("volume").toInt();
     const bool smoothing = preferences.value("audioSmoothing").toBool();
     const bool keepDisplay = values.value("keepDisplayOn").toBool();
-    const int speed = ageBoost ? 30 : values.value("ageSpeed").toInt();
+    const int speed = ageBoost ? 30 : values.value("fastForward").toInt();
     dispatch([=](Worker &w) {
         w.setOptions(background, true, autosave, volume, smoothing, keepDisplay);
         w.setAgeSpeed(speed);
@@ -203,7 +226,7 @@ QUrl Controller::libraryPreview(const QString &key) const
         folder = root + "/digimon/" + id;
     if (folder.isEmpty()) return {};
     const auto path = folder + "/preview.png";
-    return QFileInfo::exists(path) ? QUrl::fromLocalFile(path) : QUrl();
+    return Storage::previewUrl(path);
 }
 
 void Controller::savePreview() const
@@ -226,6 +249,11 @@ void Controller::closeDevice()
     ++frame;
     emit frameChanged();
     emit changed();
+}
+
+void Controller::hardwareReset()
+{
+    if (loaded && !switching) dispatch([](Worker &w) { w.hardwareReset(); });
 }
 
 void Controller::resetDevice()
@@ -293,6 +321,11 @@ bool Controller::storeProfiles(const QVariantList &list)
 
 void Controller::start(const QString &id)
 {
+    startProfile(id, false);
+}
+
+void Controller::startProfile(const QString &id, bool fresh)
+{
     const auto data = entry(id);
     if (data.isEmpty() || switching || !QFileInfo::exists(root + "/" + id + "/rom.bin")) {
         if (!id.isEmpty()) report(tr("Could not open the device profile."));
@@ -304,7 +337,7 @@ void Controller::start(const QString &id)
     notice.clear();
     const QString directory = root + "/" + id;
     const QString device = data.value("device").toString();
-    dispatch([=](Worker &w) { w.open(directory, device, false, true); });
+    dispatch([=](Worker &w) { w.open(directory, device, fresh, true); });
     emit changed();
 }
 
@@ -340,7 +373,7 @@ void Controller::add(const QString &path, const QString &device)
     auto updated = library;
     updated.append(QVariantMap{{"id", id}, {"name", QFileInfo(path).completeBaseName()},
                                {"device", selected}});
-    if (storeProfiles(updated)) start(id);
+    if (storeProfiles(updated)) startProfile(id, true);
 }
 
 void Controller::rename(const QString &id, const QString &name)
@@ -390,6 +423,9 @@ QVariantList Controller::files(const QString &path) const
 QString Controller::parentPath(const QString &path) const
 {
     QDir folder(path);
+#ifdef TAMA_SAILFISH
+    if (folder == QDir(documents())) return documents();
+#endif
     folder.cdUp();
     return folder.absolutePath();
 }
@@ -398,7 +434,11 @@ void Controller::save() { dispatch([](Worker &w) { w.save(true); }); }
 void Controller::importSave(const QString &path) { dispatch([=](Worker &w) { w.importFrom(path); }); }
 void Controller::exportSave(const QString &path) { dispatch([=](Worker &w) { w.exportTo(path); }); }
 void Controller::installDlc(const QString &path) { dispatch([=](Worker &w) { w.installDlc(path); }); }
-void Controller::setButtons(int mask) { dispatch([=](Worker &w) { w.setButtons(mask); }); }
+void Controller::setButtons(int mask)
+{
+    if (backlog && mask) return;
+    dispatch([=](Worker &w) { w.setButtons(mask); });
+}
 void Controller::setDisplayOn(bool on)
 {
     if (display == on) return;
@@ -417,12 +457,36 @@ void Controller::togglePause()
     emit changed();
 }
 
+bool Controller::bindSoftKeys(int left, int right)
+{
+    auto keys = preferences.value("bindings").toList();
+    if (keys.size() < 9 || left == right) return false;
+    for (int key : {left, right}) {
+        if (key <= 0 || key == Qt::Key_unknown || key == Qt::Key_F1 || key == Qt::Key_F2 ||
+            key == Qt::Key_Select || key == Qt::Key_Return || key == Qt::Key_Enter ||
+            key == Qt::Key_Up || key == Qt::Key_Down || key == Qt::Key_Left || key == Qt::Key_Right ||
+            key == Qt::Key_PowerOff || key == Qt::Key_VolumeDown || key == Qt::Key_VolumeUp ||
+            key == Qt::Key_VolumeMute || keys.mid(0, 7).contains(key)) return false;
+    }
+    keys[7] = left;
+    keys[8] = right;
+    option("bindings", keys);
+    return true;
+}
+
 void Controller::keyBinding(int action, int key)
 {
     auto keys = preferences.value("bindings").toList();
     if (action < 0 || action >= keys.size() || key <= 0 || key == Qt::Key_unknown) return;
+#ifdef TAMA_SAILFISH
+    if (key == Qt::Key_F1 || key == Qt::Key_F2) {
+        report(tr("This key is reserved by the phone."));
+        return;
+    }
+#endif
     if (key == Qt::Key_Up || key == Qt::Key_Down || key == Qt::Key_Left || key == Qt::Key_Right ||
-        key == Qt::Key_Escape || key == Qt::Key_Back || key == Qt::Key_Return ||
+        key == Qt::Key_Return || (action < 7 && (key == Qt::Key_Escape || key == Qt::Key_Back ||
+        key == Qt::Key_Menu || key == Qt::Key_Context1 || key == Qt::Key_Context2 || key == Qt::Key_Context4)) ||
         key == Qt::Key_Select || key == Qt::Key_Enter || key == Qt::Key_PowerOff ||
         key == Qt::Key_VolumeDown || key == Qt::Key_VolumeUp || key == Qt::Key_VolumeMute) {
         report(tr("This key is reserved for navigation or the system."));
@@ -435,7 +499,13 @@ void Controller::keyBinding(int action, int key)
 }
 
 void Controller::resetBindings() { option("bindings", defaultBindings()); }
-QString Controller::keyName(int key) const { return QKeySequence(key).toString(QKeySequence::PortableText); }
+QString Controller::keyName(int key) const
+{
+    if (key == Qt::Key_Back) return tr("Back");
+    if (key == Qt::Key_Menu || key == Qt::Key_MenuKB) return tr("Menu");
+    if (key >= 0x011f0000 && key < 0x01200000) return tr("Scan %1").arg(key - 0x011f0000);
+    return QKeySequence(key).toString(QKeySequence::PortableText);
+}
 
 
 

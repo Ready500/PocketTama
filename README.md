@@ -1,44 +1,63 @@
 # PocketTama
 
-When I saw the Commodore Callback Phone, my mind immediatly went to Tamagotchi's. Playing these old-school devices on a "retro" inspired phone seems like a no brainer to me. 
-I’m building this native, offline app for the Commodore Callback (Sailfish OS) and Windows x64, including VMs. Testing on a physical Callback is obviously still pending (Device hasn't been shipped yet. Hurry up commodore! :D )
+I wanted to carry my Tamagotchi and Digimon on a phone that feels a little like the devices I grew up with. PocketTama runs their firmware offline on the **Commodore Callback** with Sailfish OS.
 
-[Download for Windows x64 (ZIP)](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc52/PocketTama-0.2.0-RC52-Windows-x64.zip)
+**[Download RC137 for Callback · aarch64 RPM](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc137/harbour-pockettama-0.2.0-0.137.rc137.aarch64.rpm)** · [Release notes](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc137) · [Build from source](docs/BUILD.md)
 
-## Get started
+> **Firmware required.** Bring your own firmware for each model. The app and this repository contain no device firmware. Install the RPM, open **V-Pet Library → ☰ → New V-Pet**, choose the matching device and import its file. Keep that file in place.
 
-1. [Build the app](docs/BUILD.md) or open a release version and bring your own firmware.
-2. Open **V-Pet Library → ☰ → New V-Pet**, choose a model and import its firmware.
-3. On Windows, **1–3** are A–C, **Esc** opens the menu and **F8** changes the window scale.
+## Devices
 
-| Models | What to import |
-| --- | --- |
-| Tamagotchi Gen 1, Gen 2, Angel | Matching firmware ZIP |
-| Tamagotchi Connection V3 | English US/EU 512 KiB BIN |
-| Tamagotchi iD L, P’s, 4U, 4U+ | Matching firmware BIN |
-| Digital Monster Ver. 1–3 | Matching firmware ZIP |
-| Digital Monster Color Ver. 1 | Matching firmware ZIP |
+<table>
+<tr><th>Tamagotchi Pix</th><th>Tamagotchi Pix Party</th></tr>
+<tr><td align="center"><img src="docs/screenshots/pix.png" alt="Pix pet in the living room" width="216"></td><td align="center"><img src="docs/screenshots/pix-party.png" alt="Pix Party pet sitting at the dining table" width="216"></td></tr>
+</table>
 
+<table>
+<tr><th>Classic · Gen 1</th><th>Classic · Angel</th><th>Classic · Connection V3</th></tr>
+<tr><td><img src="docs/screenshots/gen-1.png" alt="English Tamagotchi Gen 1" width="180"></td><td><img src="docs/screenshots/angel.png" alt="Japanese Tamagotchi Angel" width="180"></td><td><img src="docs/screenshots/connection-v3.png" alt="Connection V3 excellent result" width="180"></td></tr>
+<tr><th>Color · iD L</th><th>Classic · Digital Monster Ver. 3</th><th>Digital Monster Color Ver. 1</th></tr>
+<tr><td><img src="docs/screenshots/id-l.png" alt="Tamagotchi iD L load screen" width="180"></td><td><img src="docs/screenshots/digital-monster-3.png" alt="Digital Monster Ver. 3 on a mountain backdrop" width="180"></td><td><img src="docs/screenshots/digital-monster-color.png" alt="Digital Monster Color on a grassy field" width="180"></td></tr>
+</table>
 
-The matching classic ZIPs for Gen 1, Gen 2, Angel and Digimon V1–V3 already include the LCD SVG. If you have only a raw BIN for one of these models, zip it with the matching SVG.
+The gallery includes full app screenshots and individual LCD captures. Each pet has its own save. Use the library grid to switch pets.
 
-## Features
+## Emulator cores and firmware
 
-- A screenshot grid, separate saves and settings for each pet, and automatic reopening of the last pet.
-- LCD colors, gradients and shadows on supported devices. Choose from the included backgrounds and Tamagotchi faceplates.
-- Per-pet volume and optional Audio Smoothing.
-- Catch-up for eligible time spent in the app. **Age Speed** offers 1× to 30× on Gen 1, Gen 2, Angel, Digimon V1–V3 and Color Tamagotchi. Hold **F6** for 30× with normal picture and sound timing.
-
-## Emulator cores
-
-| Devices | Core | PocketTama changes |
+| Family | Models and files | Core and features |
 | --- | --- | --- |
-| Tamagotchi iD L, P’s, 4U and 4U+ | Epson S1C33 core by maragotchi, via mameise’s Android port | Qt integration, audio output independent of rendering, RTC-based Age Speed and idle batching during catch-up. |
-| Tamagotchi Gen 1, Gen 2 and Angel | Epson E0C6 via TamaLIB | In-process LCD segment rendering, native saves, piezo audio, Angel tap input and Age Speed through the 1 Hz clock interrupt. |
-| Tamagotchi Connection V3 | SPLB32 via Paramix Studio V3Emu, based on BrickEmuPy | LCD matrix and menu segments, EEPROM saves, smoothed piezo audio and batched catch-up. |
-| Digital Monster Ver. 1–3 | Epson E0C6 via TamaLIB, with Paramix Studio V1Emu as an input and buzzer reference | Digimon-specific interrupts and buzzer support, English LCD labels, native saves and Age Speed through the 2 Hz clock interrupt. |
-| Digital Monster Color Ver. 1 | **PocketTama’s GPCE4 core**, with a µ’nSP CPU interpreter adapted from MAME 0.289 | Buffered input, LCD output, PWM audio, native saves and catch-up. |
+| **Pix / Pix Party** | Pix, Pix Wave 2 and Pix Party · matching raw 8 MiB flash dump or ZIP containing `25q64.u5` at its root | [PocketTama Cortex-M3](backends/tamagotchi-pix) in C for the Sonix SNC7320A, with a Python worker. LCD, camera, touch gestures, audio, RTC alarms and care calls. |
+| **Classic Tamagotchi** | Gen 1, Gen 2 and Angel · ZIP with matching ROM and LCD SVG | Epson E0C6 via TamaLIB. Segment rendering, piezo audio, Angel tap input and Age Speed via the 1 Hz interrupt. |
+| **Classic Tamagotchi** | Connection V3 · English US/EU 512 KiB BIN | SPLB32 via Paramix Studio V3Emu and BrickEmuPy. LCD matrix, menu segments, EEPROM saves and batched catch-up. |
+| **Color Tamagotchi** | iD L, P’s, 4U and 4U+ · matching BIN | Epson S1C33 by maragotchi via mameise’s Android port. Independent audio output, RTC-based Age Speed and idle batching. |
+| **Classic Digimon** | Digital Monster Ver. 1–3 · ZIP with matching ROM and LCD SVG | Epson E0C6 via TamaLIB, with Paramix Studio V1Emu as a reference. Digimon interrupts, buzzer and Age Speed via the 2 Hz interrupt. |
+| **Color Digimon** | Digital Monster Color Ver. 1 · [ZIP with internal ROM and SPI flash](docs/DIGIMON_COLOR.md) | PocketTama GPCE4 with a µ’nSP interpreter adapted from MAME 0.289. Buffered controls, LCD, PWM audio, saves and catch-up. |
 
+## Pix care calls on Callback
+
+For screen-off reminders, select your Pix, turn **Keep LCD On** off, choose **Run in Background → Smart** and enable **Care Notifications** in the pet’s settings. Minimize PocketTama with that pet selected. Closing the app ends background processing.
+
+The Pix firmware gives you **15 minutes of active countdown time** to respond to hunger or low happiness. Feeding and playing address separate needs. If both are active you can receive one combined reminder, but each still has its own deadline. Opening the notification alone does not meet either need.
+
+PocketTama sends local Sailfish notifications. During catch-up it holds messages until it can check which calls are still open. Turn **Care Notifications** off to silence reminders for that pet. Its care timers continue.
+
+### Run in Background
+
+| Mode | What happens when you leave the app |
+| --- | --- |
+| **Off** | The selected Pix stops running in the background. Its clock mode determines what it catches up on return. |
+| **Smart** | While the Pix waits for an RTC alarm, Sailfish can suspend and periodically wake the app to check elapsed time. The OS may delay a check. |
+| **Forced** | Requests continuous keep-alive while PocketTama runs. The emulated pet can still sleep. Expect higher battery use. |
+
+Smart uses periodic wake-ups specifically during supported Pix sleep. Other active sessions can still use keep-alive. Neither mode restarts a terminated app. Screen-off notification timing still needs verification on a physical Callback.
+
+### Pix clock settings
+
+**Real Time** counts elapsed wall time. **Application Time** counts time credited by the app clock. **Freeze** skips catch-up for time away. These settings are separate from playback speed.
+
+In **Real Time**, enable **Sync Device Clock** to follow the phone’s local calendar and time. A new Pix starts with the local clock. For existing pets, a clock running behind catches up by running the board faster. A clock running ahead slows gradually. The same rules apply when daylight saving time changes. The emulator keeps CPU, peripheral and RTC timing together and checks firmware alarms during sleep.
+
+Leave sync off for a custom calendar. Check the date before enabling it, as care deadlines can expire during catch-up. RC137 ignores sync differences over 30 days and caps ordinary catch-up at 30 days.
 
 ## Thanks
 

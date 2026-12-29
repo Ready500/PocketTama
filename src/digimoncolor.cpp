@@ -62,16 +62,15 @@ void Digimon::startColor(const QString &file)
         QByteArray flashState, state;
         qint64 stamp = 0;
         double pending = 0;
-        if (Storage::unpack(Storage::read(path, StateLimit), colorRomId, 0, flashState, state, stamp, pending) &&
-            colorCore->loadState({state.cbegin(), state.cend()})) {
-            colorTicks = qRound64(Storage::applicationDebt(QDateTime::currentMSecsSinceEpoch(), stamp, pending)
-                                  * FramesPerSecond * FrameUnits);
-        } else {
+        // Old snapshots contain a wall-clock stamp and replay debt. Restore
+        // only the machine state, including LCD, timer phase and CPU registers.
+        if (!Storage::unpack(Storage::read(path, StateLimit), colorRomId, 0, flashState, state, stamp, pending) ||
+            !colorCore->loadState({state.cbegin(), state.cend()})) {
             colorSaveValid = false;
             notice = tr("The native save does not match this firmware or could not be loaded. It will be preserved.");
         }
     }
-    catchUpSeconds = int((colorTicks + FramesPerSecond * FrameUnits - 1) / (FramesPerSecond * FrameUnits));
+    catchUpSeconds = 0;
     symbols = {};
     classicLcd = {};
     lcd = QImage(Gpce4::Side, Gpce4::Side, QImage::Format_RGB16);
@@ -83,7 +82,9 @@ void Digimon::startColor(const QString &file)
     prepareAudio();
     phase = Playing;
     connectionClock.start();
-    connectionTimer.start();
+    updateRunInterval();
+    if (foreground) connectionTimer.start();
+    paintColor();
     connectionPaintTimer.start();
     emit frameChanged();
     emit changed();
@@ -95,21 +96,27 @@ void Digimon::advanceColor()
     const auto now = connectionClock.elapsed();
     const auto elapsed = now - connectionTimeMs;
     connectionTimeMs = now;
-    const bool catchingUp = catchUpSeconds > 0;
-    colorTicks = qMin(colorTicks + elapsed * FramesPerSecond,
-                      qint64(Storage::MaxPending * FramesPerSecond * FrameUnits));
-    colorCore->setKeepDisplayOn(keepDisplayOn && !catchingUp);
+    if (!foreground || paused) return;
+    const bool unlimited = !ageSpeed;
+    // Only schedule extra live frames when there is room to process them.
+    // Do not turn an unattainable multiplier into hours of saved replay debt.
+    const auto live = qBound<qint64>(0, elapsed, 100) * FramesPerSecond;
+    const auto extra = ageSpeed > 1
+        ? qMin<qint64>(live * (ageSpeed - 1), qMax<qint64>(0, 60 * FrameUnits - colorTicks - live))
+        : 0;
+    colorTicks = qMin<qint64>(colorTicks + (unlimited ? 0 : live + extra), 60 * FrameUnits);
+    colorCore->setKeepDisplayOn(keepDisplayOn);
     QElapsedTimer budget;
     budget.start();
-    while (colorTicks >= FrameUnits) {
+    while (unlimited || colorTicks >= FrameUnits) {
         Gpce4::AudioFrame samples;
-        const bool output = !catchingUp && audioSink && soundLevel && !testToneQueued;
-        const auto buttons = catchingUp ? 0 : colorInput.sample();
-        if (!colorCore->advanceFrame(uint8_t(buttons), output ? &samples : nullptr, catchingUp)) {
+        const bool output = ageSpeed == 1 && audioSink && soundLevel;
+        const auto buttons = colorInput.sample();
+        if (!colorCore->advanceFrame(uint8_t(buttons), output ? &samples : nullptr)) {
             fail(tr("The Digimon Color CPU stopped at %1.").arg(colorCore->instructionAddress(), 6, 16, QChar('0')));
             return;
         }
-        colorTicks -= FrameUnits;
+        if (!unlimited) colorTicks -= FrameUnits;
         if (output) {
             colorAudioRemainder += audioRate;
             const int count = int(colorAudioRemainder / FramesPerSecond);
@@ -121,14 +128,6 @@ void Digimon::advanceColor()
             queueAudio(pcm, 60);
         }
         if (budget.elapsed() >= 8) break;
-    }
-    if (catchingUp) {
-        const auto seconds = colorTicks < FrameUnits ? 0 :
-            int((colorTicks + FramesPerSecond * FrameUnits - 1) / (FramesPerSecond * FrameUnits));
-        if (catchUpSeconds != seconds) {
-            catchUpSeconds = seconds;
-            emit changed();
-        }
     }
     if (now - colorSaveMs >= 30000) {
         colorSaveMs = now;
@@ -154,7 +153,7 @@ void Digimon::saveColor()
     if (state.empty()) return;
     const auto bytes = Storage::snapshot(colorRomId, {},
         QByteArray(reinterpret_cast<const char *>(state.data()), int(state.size())),
-        QDateTime::currentMSecsSinceEpoch(), double(colorTicks) / (FramesPerSecond * FrameUnits));
+        QDateTime::currentMSecsSinceEpoch(), 0.0);
     if (!Storage::write(root + "/" + id + "/gpce4.tamasave", bytes)) {
         notice = tr("Could not save Digimon Color.");
         emit changed();

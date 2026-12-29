@@ -19,7 +19,7 @@ Window {
         height = content.height * zoomFactor
     }
 
-    Shortcut { sequence: "F8"; autoRepeat: false; onActivated: window.toggleZoom() }
+    Shortcut { sequence: "F9"; autoRepeat: false; onActivated: window.toggleZoom() }
     Shortcut { sequence: "Meta+F8"; autoRepeat: false; onActivated: window.toggleZoom() }
 
     Emulator {

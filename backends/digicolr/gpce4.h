@@ -4,6 +4,7 @@
 #include "unsp.h"
 
 #include <array>
+#include <memory>
 #include <vector>
 
 class Gpce4
@@ -16,12 +17,21 @@ public:
 
     Gpce4(std::vector<uint8_t> internalRom, std::vector<uint8_t> flashRom);
     bool valid() const;
+    std::unique_ptr<Gpce4> powerCycle() const {
+        return std::unique_ptr<Gpce4>(new Gpce4(rom, flash));
+    }
     bool advanceFrame(uint8_t buttons, AudioFrame *audio = nullptr, bool fast = false);
     uint16_t pixel(unsigned x, unsigned y) const;
     const std::array<uint16_t, Side * Side> &displayFrame() const { return settledLcd; }
     uint64_t displayRevision() const { return lcdRevision; }
     unsigned toneHz() const;
     bool supportsKeepDisplayOn() const { return knownDisplayIdle; }
+    // The address window is persisted, unlike the UI's frame revision.
+    bool displaySleeping() const {
+        return (asleep || !display) && (lcdCommand == 0x10 || lcdCommand == 0x28 || x1 != 255);
+    }
+    // During the LCD shutdown transition the firmware still ignores keys.
+    bool readyForWake() const { return displaySleeping() && cycles - lastLcdWrite >= Clock; }
     void setKeepDisplayOn(bool enabled) { keepDisplayOn = enabled && knownDisplayIdle; }
     std::vector<uint8_t> saveState();
     bool loadState(std::vector<uint8_t> data);

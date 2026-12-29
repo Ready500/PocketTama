@@ -1,6 +1,15 @@
 #include "controller.h"
+#include "uifont.h"
 #include "digimon.h"
 #include "storage.h"
+#include "pixdevice.h"
+#include "pixaudioqueue.h"
+#include <cstring>
+#include "p1core.h"
+#include "gpce4.h"
+extern "C" {
+#include "../vendor/connection-v3/v3cpu.h"
+}
 #include <QDir>
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -10,6 +19,7 @@
 #include <QQmlContext>
 #include <QQuickImageProvider>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
 #include <QQuickWindow>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -34,10 +44,107 @@ private:
 };
 using TestLcd = TestImage<Controller>;
 
+static bool selectMenuRow(QQuickWindow *window, QObject *view, const QString &name)
+{
+    const auto rows = view->property("rows").value<QJSValue>().toVariant().toList();
+    for (const auto &row : rows) {
+        if (row.toMap().value("name").toString() == name) {
+            QTest::keyClick(window, Qt::Key_Return);
+            return true;
+        }
+        QTest::keyClick(window, Qt::Key_Down);
+    }
+    return false;
+}
+
 class Smoke : public QObject
 {
     Q_OBJECT
 private slots:
+    void callbackLensRotation()
+    {
+        QByteArray raw(320 * 240 * 2, Qt::Uninitialized);
+        for (int i = 0; i < raw.size(); ++i)
+            raw[i] = char((i * 13 + i / 640 * 17) & 255);
+        QVideoFrame frame(raw.size(), QSize(320, 240), 640, QVideoFrame::Format_YUYV);
+        QVERIFY(frame.map(QAbstractVideoBuffer::WriteOnly));
+        std::copy(raw.constBegin(), raw.constEnd(), frame.bits());
+        frame.unmap();
+        for (int lens = 0; lens < 2; ++lens) {
+            const auto direct = PixCameraSurface::packDirect(raw.constData(), lens);
+            QCOMPARE(direct, PixCameraSurface::pack(frame, lens ? 270 : 90, false));
+            const auto selfie = PixCameraSurface::mirrorYuyv(direct);
+            QCOMPARE(PixCameraSurface::mirrorYuyv(selfie), direct);
+            for (int row = 0; row < 240; ++row) {
+                const int start = row * 640;
+                QCOMPARE(selfie.mid(start, 4), QByteArray()
+                         .append(direct[start + 638]).append(direct[start + 637])
+                         .append(direct[start + 636]).append(direct[start + 639]));
+            }
+        }
+    }
+
+    void sleepingLibraryPreview()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto path = folder.filePath("preview.png");
+        QImage lcd(32, 32, QImage::Format_ARGB32);
+        lcd.fill(Qt::black);
+        QVERIFY(lcd.save(path));
+        QVERIFY(Storage::previewUrl(path).isEmpty());
+        lcd.fill(Qt::transparent);
+        lcd.setPixel(4, 5, qRgb(20, 20, 20));
+        Storage::writePreview(path, lcd);
+        QCOMPARE(Storage::previewUrl(path), QUrl::fromLocalFile(path));
+        const auto saved = QImage(path);
+        lcd.fill(Qt::black);
+        Storage::writePreview(path, lcd);
+        QCOMPARE(QImage(path), saved);
+        lcd.fill(Qt::transparent);
+        Storage::writePreview(path, lcd);
+        QCOMPARE(QImage(path), saved);
+    }
+
+    void callbackSoftKeys()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const int scanLeft = 0x011f00a1, scanRight = 0x011f00a2;
+        {
+            Controller app(folder.path());
+            const auto before = app.options().value("bindings");
+            QVERIFY(!app.bindSoftKeys(Qt::Key_F1, Qt::Key_F2));
+            QVERIFY(!app.bindSoftKeys(scanLeft, scanLeft));
+            QVERIFY(!app.bindSoftKeys(scanLeft, Qt::Key_Select));
+            QVERIFY(!app.bindSoftKeys(Qt::Key_1, scanRight));
+            QCOMPARE(app.options().value("bindings"), before);
+            QVERIFY(app.bindSoftKeys(scanLeft, scanRight));
+        }
+        Controller reopened(folder.path());
+        const auto keys = reopened.options().value("bindings").toList();
+        QCOMPARE(keys.at(7).toInt(), scanLeft);
+        QCOMPARE(keys.at(8).toInt(), scanRight);
+    }
+
+    void persistedSoftKeys()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QFile ini(folder.filePath("settings.ini"));
+        QVERIFY(ini.open(QIODevice::WriteOnly));
+        ini.write("[General]\nbindings=49, 50, 51, 42, 35, 48, 16777269, 16777265, 16777264\n");
+        ini.close();
+        Controller app(folder.path());
+        const auto keys = app.options().value("bindings").toList();
+        QCOMPARE(keys.size(), 9);
+        for (const auto &key : keys) QCOMPARE(key.type(), QVariant::Int);
+        QCOMPARE(keys[7].toInt(), int(Qt::Key_F2));
+        QCOMPARE(keys[8].toInt(), int(Qt::Key_F1));
+    }
+
+    void initTestCase() { setInterfaceFont(); }
+
     void globalAudioSmoothing()
     {
         QTemporaryDir folder;
@@ -64,8 +171,7 @@ private slots:
         auto *view = window->findChild<QObject *>("emulatorView");
         QVERIFY(view);
         QVERIFY(QMetaObject::invokeMethod(view, "go", Q_ARG(QVariant, QVariant("settings"))));
-        QTest::keyClick(window, Qt::Key_Down);
-        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(selectMenuRow(window, view, "Audio Smoothing"));
         QVERIFY(!reopened.options().value("audioSmoothing").toBool());
 
         QByteArray raw(160, '\0');
@@ -111,12 +217,41 @@ private slots:
             QTest::qWait(250);
             app.buttons(0);
             QTRY_VERIFY_WITH_TIMEOUT(frames.count() >= 3, 5000);
+            if (id == "digicolr" || id == "digimon") {
+                for (int cycle = 0; cycle < 5; ++cycle) {
+                    app.setForeground(false);
+                    QTest::qWait(70);
+                    QVERIFY(app.running());
+                    app.setForeground(true);
+                    QTest::qWait(85);
+                    QVERIFY(app.running());
+                }
+                QCOMPARE(started.count(), 1);
+                QVERIFY(!app.image().isNull());
+            }
             const auto savePath = folder.filePath("digimon/" + id + (id == "digicolr" ? "/gpce4.tamasave" : "/p1.tamasave"));
             QImage colorSavedFrame;
+            QByteArray colorSnapshot;
             if (id == "digicolr") {
+                // Save a settled LCD, not an intermediate animation frame.
+                QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                    colorSavedFrame = app.image();
+                    QTest::qWait(500);
+                    return colorSavedFrame == app.image();
+                })(), 15000);
+                app.togglePause();
                 app.save();
                 QTRY_VERIFY(QFileInfo(savePath).size() > 0);
-                colorSavedFrame = app.image();
+                colorSnapshot = Storage::read(savePath, 1024 * 1024);
+                QVERIFY(!colorSnapshot.isEmpty());
+                const auto romId = colorSnapshot.mid(24, 32);
+                QByteArray flash, state;
+                qint64 stamp = 0;
+                double pending = 0;
+                QVERIFY(Storage::unpack(colorSnapshot, romId, 0, flash, state, stamp, pending));
+                QCOMPARE(pending, 0.0);
+                // Simulate an older release stopped partway through replay.
+                colorSnapshot = Storage::snapshot(romId, {}, state, stamp - 18000000, 3600.0);
             }
             if (app.monochrome()) {
                 app.save();
@@ -161,11 +296,33 @@ private slots:
             if (app.monochrome())
                 QVERIFY(QFileInfo::exists(savePath));
             for (int restart = 0; restart < 2; ++restart) {
+                // Both restores must start at the captured frame. The first
+                // shutdown otherwise overwrites it, and elapsed host time
+                // advances the animation before the comparison.
+                struct RestoreClock {
+                    bool active;
+                    ~RestoreClock() { if (active) Storage::configureApplicationClock(QString()); }
+                } clockGuard{id == "digicolr"};
+                if (clockGuard.active) {
+                    QVERIFY(Storage::write(savePath, colorSnapshot));
+                    Storage::configureApplicationClock(folder.filePath("inactive-clock"));
+                }
                 started.clear();
                 app.start(id);
                 QTRY_COMPARE_WITH_TIMEOUT(started.count(), 1, 20000);
                 QCOMPARE(app.image().size(), id == "digicolr" ? QSize(96, 96) : QSize(320, 310));
-                if (id == "digicolr") QTRY_COMPARE_WITH_TIMEOUT(app.image(), colorSavedFrame, 5000);
+                if (id == "digicolr") {
+                    QCOMPARE(app.property("catchUpSeconds").toInt(), 0);
+                    QTRY_COMPARE_WITH_TIMEOUT(app.image(), colorSavedFrame, 5000);
+                    app.setForeground(false);
+                    const auto frozen = frames.count();
+                    QTest::qWait(300);
+                    QCOMPARE(frames.count(), frozen);
+                    app.setForeground(true);
+                    app.hardwareReset();
+                    QVERIFY(QFileInfo(savePath + ".pre-reset").size() > 0);
+                    QVERIFY(app.running());
+                }
                 app.stop();
                 QTRY_VERIFY(!app.busy());
                 QVERIFY(app.property("notice").toString().isEmpty());
@@ -202,7 +359,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_Down);
             QTest::keyClick(window, Qt::Key_Return);
             QTRY_COMPARE(view->property("screen").toString(), QString("library"));
-            QTest::keyClick(window, Qt::Key_Down);
+            QTest::keyClick(window, Qt::Key_Right);
             QTest::keyClick(window, Qt::Key_Return);
             QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("digimonPlay"), 20000);
             QVERIFY(!controller.property("loaded").toBool());
@@ -210,31 +367,22 @@ private slots:
             QTest::keyClick(window, Qt::Key_Escape);
             QVERIFY(app.running());
             QVERIFY(QMetaObject::invokeMethod(view, "go", Q_ARG(QVariant, QVariant("deviceSettings"))));
-            QTest::keyClick(window, Qt::Key_Down);
-            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY(selectMenuRow(window, view, view->property("backdropTitle").toString()));
             QTRY_COMPARE(view->property("screen").toString(), QString("backdrops"));
             QTest::keyClick(window, Qt::Key_Down);
             QTest::keyClick(window, Qt::Key_Return);
             QCOMPARE(controller.options().value("digimonBackdrop").toInt(), 1);
             QTRY_COMPARE(app.volume(), 0);
-            QTest::keyClick(window, Qt::Key_Down);
-            QTest::keyClick(window, Qt::Key_Down);
-            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY(selectMenuRow(window, view, "LCD Shadow"));
             QCOMPARE(controller.options().value("lcdShadow").toBool(), false);
             QCOMPARE(controller.optionsFor("digimon/digimonv2").value("lcdShadow").toBool(), true);
             QVERIFY(QMetaObject::invokeMethod(view, "go", Q_ARG(QVariant, QVariant("deviceSettings"))));
-            for (int i = 0; i < 5; ++i) QTest::keyClick(window, Qt::Key_Down);
-            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY(selectMenuRow(window, view, "Mute"));
             QTRY_COMPARE(app.volume(), 70);
             QVERIFY(QMetaObject::invokeMethod(view, "go", Q_ARG(QVariant, QVariant("deviceSettings"))));
-            for (int i = 0; i < 6; ++i) QTest::keyClick(window, Qt::Key_Down);
-            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY(selectMenuRow(window, view, "Volume"));
             QTRY_COMPARE(app.volume(), 80);
             QCOMPARE(controller.optionsFor("digimon/digimonv2").value("volume").toInt(), 70);
-            app.testSound();
-            const auto audioNotice = app.property("notice").toString();
-            QVERIFY(audioNotice == "Playing a test tone." || audioNotice.startsWith("No usable audio output."));
-            if (audioNotice == "Playing a test tone.") QTest::qWait(550);
             app.stop();
             QTRY_VERIFY(!app.busy());
         }
@@ -260,8 +408,16 @@ private slots:
                                          Q_ARG(QVariant, QVariant(1))));
         QCOMPARE(backdropName.toString(), QString("Field 1"));
         QVERIFY(QMetaObject::invokeMethod(view, "openDigimon", Q_ARG(QVariant, QVariant("digicolr")),
-                                         Q_ARG(QVariant, QVariant(QString()))));
+                                         Q_ARG(QVariant, QVariant(QString())), Q_ARG(QVariant, QVariant())));
         QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("digimonPlay"), 20000);
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_COMPARE(view->property("screen").toString(), QString("digimonPlay"));
+        QTest::keyClick(window, Qt::Key_F2);
+        QTRY_COMPARE(view->property("screen").toString(), QString("menu"));
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_COMPARE(view->property("screen").toString(), QString("digimonPlay"));
         QCOMPARE(app.property("modelId").toString(), QString("digicolr"));
         QCOMPARE(app.volume(), 0);
         QTest::keyClick(window, Qt::Key_0);
@@ -315,7 +471,7 @@ private slots:
         for (const auto &model : app.classicTamaModels()) {
             const QString id = model.toMap().value("id").toString();
             QVERIFY(QMetaObject::invokeMethod(view, "openDigimon", Q_ARG(QVariant, QVariant(id)),
-                        Q_ARG(QVariant, QVariant(QDir(roms).filePath(id + ".zip")))));
+                        Q_ARG(QVariant, QVariant(QDir(roms).filePath(id + ".zip"))), Q_ARG(QVariant, QVariant())));
             QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("digimonPlay"), 15000);
             QVERIFY(app.isClassicTama());
             QCOMPARE(view->property("backdropCount").toInt(), 4);
@@ -456,6 +612,9 @@ private slots:
         auto &core = session->core;
         while (core.emu_secs < 45) QVERIFY(tama_frame(session.get(), 0));
         QVERIFY(!core.lcd.sleep_out);
+        for (int i = 0; i < 120; ++i)
+            QVERIFY(tama_frame(session.get(), i < 4 && !core.lcd.sleep_out ? 2 : 0));
+        QVERIFY(core.lcd.sleep_out && core.lcd.disp_on);
 
         QVERIFY(tama_open(session.get(), profile, data, rom.size()));
         core.no_sleep = true;
@@ -527,8 +686,102 @@ private slots:
         Controller app(folder.path());
         app.setActive(true);
         QTRY_VERIFY(app.property("backlog").toInt() > 0);
+        Digimon digimon(folder.path());
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("app", &app);
+        engine.rootContext()->setContextProperty("digimon", &digimon);
+        engine.addImageProvider("lcd", new TestLcd(app));
+        engine.addImageProvider("digimon", new TestImage<Digimon>(digimon));
+        engine.load(QUrl("qrc:/qml/Desktop.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *view = window->findChild<QQuickItem *>("emulatorView");
+        auto *overlay = window->findChild<QQuickItem *>("catchUpOverlay");
+        QVERIFY(view && overlay && overlay->isVisible());
+        QTest::keyPress(window, Qt::Key_1);
+        QCOMPARE(view->property("keyboard").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_F2);
+        QCOMPARE(view->property("screen").toString(), QString("menu"));
+        QTest::keyClick(window, Qt::Key_F1);
+        QCOMPARE(view->property("screen").toString(), QString("play"));
         QTRY_COMPARE_WITH_TIMEOUT(app.property("backlog").toInt(), 0, 30000);
+        QVERIFY(!overlay->isVisible());
+        QCOMPARE(view->property("keyboard").toInt(), 0);
+        QTest::keyRelease(window, Qt::Key_1);
+        QTest::keyPress(window, Qt::Key_1);
+        QCOMPARE(view->property("keyboard").toInt(), 1);
+        QTest::keyRelease(window, Qt::Key_1);
         qInfo() << "60 seconds of Tamagotchi catch-up completed in" << elapsed.elapsed() << "ms";
+    }
+
+    void fastForwardNativeStates()
+    {
+        const auto dir = qEnvironmentVariable("TAMA_TEST_NATIVE_DIR");
+        if (dir.isEmpty()) QSKIP("Native comparison disabled");
+        const auto read = [&](const char *name) {
+            return Storage::read(QDir(dir).filePath(name), 9 * 1024 * 1024);
+        };
+        const auto classic = read("digimon.bin");
+        QCOMPARE(classic.size(), 16384);
+        p1_open(reinterpret_cast<const uint8_t *>(classic.constData()), classic.size(), 1);
+        QByteArray initial(int(p1_state_size()), 0), normal = initial, fast = initial;
+        p1_save(initial.data());
+        QVERIFY(p1_load(initial.constData()));
+        for (int i = 0; i < 7680; ++i) QVERIFY(p1_run(256));
+        p1_save(normal.data());
+        QVERIFY(p1_load(initial.constData()));
+        for (int i = 0; i < 960; ++i) QVERIFY(p1_run(2048));
+        p1_save(fast.data());
+        QCOMPARE(fast, normal);
+        qInfo() << "Epson state matched";
+
+        const auto rom = read("connection-v3-en.bin");
+        QCOMPARE(rom.size(), 512 * 1024);
+        v3_init(reinterpret_cast<const uint8_t *>(rom.constData()), rom.size());
+        std::vector<uint8_t> start(v3_state_size()), slow(start), quick(start);
+        v3_state_save(start.data());
+        for (int i = 0; i < 480000; ++i) v3_run(64000);
+        v3_state_save(slow.data());
+        v3_reset();
+        QVERIFY(v3_state_load(start.data(), start.size()));
+        for (int i = 0; i < 7500; ++i) v3_run(4096000);
+        v3_state_save(quick.data());
+        QVERIFY(slow == quick);
+        qInfo() << "Connection V3 state matched";
+
+        const auto internal = read("internal_rom_221017a.bin"), flash = read("dmc_v1_base.bin");
+        auto color = std::make_unique<Gpce4>(std::vector<uint8_t>(internal.begin(), internal.end()),
+                                              std::vector<uint8_t>(flash.begin(), flash.end()));
+        QVERIFY(color->valid());
+        const auto before = color->saveState();
+        QVERIFY(color->loadState(before));
+        Gpce4::AudioFrame samples;
+        for (int i = 0; i < 300; ++i) QVERIFY(color->advanceFrame(0, &samples));
+        const auto real = color->saveState();
+        QVERIFY(color->loadState(before));
+        for (int i = 0; i < 300; ++i) QVERIFY(color->advanceFrame(0));
+        QVERIFY(real == color->saveState());
+        qInfo() << "Color state matched";
+        // Complete initial setup. An untouched startup prompt powers off
+        // instead of entering the normal home screen's LCD standby.
+        QVERIFY(color->loadState(before));
+        for (int i = 0; i < 320; ++i) {
+            const auto key = (i >= 60 && i < 120) || (i >= 300 && i < 318) ? 4 :
+                             i >= 180 && i < 198 ? 1 : i >= 240 && i < 258 ? 2 : 0;
+            QVERIFY(color->advanceFrame(key));
+        }
+        QVERIFY(!color->displaySleeping());
+        for (int i = 0; i < 60 * 90 && !color->displaySleeping(); ++i)
+            QVERIFY(color->advanceFrame(0));
+        QVERIFY(color->displaySleeping());
+        const auto sleeping = color->saveState();
+        QVERIFY(color->loadState(sleeping));
+        QVERIFY(color->displaySleeping());
+        for (int i = 0; i < 120 && !color->readyForWake(); ++i) QVERIFY(color->advanceFrame(0));
+        QVERIFY(color->readyForWake());
+        for (int i = 0; i < 120; ++i) QVERIFY(color->advanceFrame(i < 4 ? 2 : 0));
+        QVERIFY(!color->displaySleeping());
     }
 
     void catchUpMatchesNormalSpeed()
@@ -536,6 +789,7 @@ private slots:
         const QString directory = QString::fromLocal8Bit(qgetenv("TAMA_TEST_FIRMWARE_DIR"));
         if (directory.isEmpty()) QSKIP("Firmware comparison disabled");
         const QMap<QString, QString> models{
+            {"id", "fw_tg13_jp_v43_2009_10_03_iD.bin"},
             {"idl", "fw_tg14_en_v53_2012_04_30_iDLE.bin"},
             {"ps", "Tamagotchi_P_ENG_Patch.bin"},
             {"4u", "Tamagotchi_4UPlus_EN.bin"}};
@@ -548,6 +802,17 @@ private slots:
             const auto *bytes = reinterpret_cast<const uint8_t *>(rom.constData());
             QVERIFY(tama_open(normal.get(), profile, bytes, rom.size()));
             QVERIFY(tama_open(fast.get(), profile, bytes, rom.size()));
+            const auto payload = [](const Emu &core) {
+                uint8_t *blob = nullptr;
+                size_t size = 0;
+                if (!state_encode(&core, "sf-4cd580a-01", &blob, &size, nullptr, 0)) return QByteArray();
+                QByteArray result(reinterpret_cast<const char *>(blob), int(size));
+                std::free(blob);
+                // The raw Emu dump includes the host allocation address. Compare
+                // the actual NOR contents separately, just as state_decode does.
+                std::memset(result.data() + size - sizeof(Emu) + offsetof(Emu, rom), 0, sizeof(core.rom));
+                return result;
+            };
             QElapsedTimer timer;
             timer.start();
             for (int i = 0; i < 3600; ++i) QVERIFY(tama_frame(normal.get(), 0));
@@ -557,6 +822,14 @@ private slots:
             QCOMPARE(fast->core.pc, normal->core.pc);
             QCOMPARE(fast->core.cycles, normal->core.cycles);
             QCOMPARE(fast->core.rtc_seconds_counted, normal->core.rtc_seconds_counted);
+            const auto reference = payload(normal->core);
+            QVERIFY(!reference.isEmpty());
+            const auto accelerated = payload(fast->core);
+            qInfo() << model.key() << "state SHA256"
+                    << QCryptographicHash::hash(reference, QCryptographicHash::Sha256).toHex()
+                    << QCryptographicHash::hash(accelerated, QCryptographicHash::Sha256).toHex();
+            QCOMPARE(accelerated, reference);
+            QVERIFY(!std::memcmp(normal->core.rom, fast->core.rom, profile->rom_size));
             QCOMPARE(QByteArray(reinterpret_cast<const char *>(fast->core.ioram), IORAM_MAX),
                      QByteArray(reinterpret_cast<const char *>(normal->core.ioram), IORAM_MAX));
         }
@@ -733,6 +1006,584 @@ private slots:
         QCOMPARE(reopened.optionsFor("digimon/connectionv3").value("lcdShadow").toBool(), false);
     }
 
+    void pixAudioBurst()
+    {
+        for (int rate : {24000, 44100, 48000}) {
+            for (int channels : {1, 2}) {
+                const int block = rate / 100 * channels * 2;
+                QVERIFY(!PixAudio::backpressure(false, 15 * block, rate, channels, 0));
+                QVERIFY(PixAudio::backpressure(false, 16 * block, rate, channels, 0));
+                QVERIFY(PixAudio::backpressure(true, 6 * block, rate, channels, 0));
+                QVERIFY(!PixAudio::backpressure(true, 5 * block, rate, channels, 3));
+                QVERIFY(PixAudio::backpressure(false, 0, rate, channels, 12));
+                QVERIFY(PixAudio::backpressure(true, 0, rate, channels, 4));
+            }
+        }
+    }
+
+    void pixTimedBurst()
+    {
+        if (qEnvironmentVariableIsEmpty("TAMA_PIX_PYTHON")) QSKIP("Pix runtime required");
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QFile worker(folder.filePath("burst.py"));
+        QVERIFY(worker.open(QIODevice::WriteOnly));
+        worker.write(R"py(
+import struct,sys,time
+def packet(k,t,b):
+    return struct.pack('<cIQ',k,len(b)+8,t)+b
+out = bytearray()
+for i in range(16):
+    out += packet(b'f', 40*i, bytes([i])*49152)
+    out += packet(b'a', 40*i+20, bytes(960))
+sys.stdout.buffer.write(out)
+sys.stdout.buffer.flush()
+time.sleep(3)
+)py");
+        worker.close();
+        const auto oldWorker = qgetenv("TAMA_PIX_WORKER");
+        qputenv("TAMA_PIX_WORKER", worker.fileName().toLocal8Bit());
+        PixDevice pix(folder.path());
+        pix.setVolume(0);
+        QList<int> frames;
+        QList<qint64> times;
+        QElapsedTimer clock;
+        clock.start();
+        connect(&pix, &PixDevice::frameChanged, this, [&] {
+            if (pix.image().isNull()) return;
+            frames.append(qRed(pix.image().pixel(0,0)));
+            times.append(clock.elapsed());
+            if (frames.size() == 4) QTest::qSleep(200);
+        });
+        const bool ok = pix.start(worker.fileName());
+        qputenv("TAMA_PIX_WORKER", oldWorker);
+        QVERIFY(ok);
+        QTRY_COMPARE_WITH_TIMEOUT(frames.size(), 16, 2800);
+        qInfo() << "Pix frame times (ms)" << times;
+        for (int i = 0; i < frames.size(); ++i) {
+            QCOMPARE(frames[i], i);
+            if (i) QVERIFY(times[i] - times[i-1] >= 30);
+        }
+        pix.stop();
+        QTRY_VERIFY(!pix.running());
+    }
+
+    void pixRevisionLibrary()
+    {
+        const QString wave = qEnvironmentVariable("TAMA_TEST_PIX_WAVE");
+        const QString party = qEnvironmentVariable("TAMA_TEST_PIX_PARTY");
+        if (wave.isEmpty() || party.isEmpty()) QSKIP("Both Pix revisions required");
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        {
+            PixDevice pix(folder.path());
+            pix.setVolume(0);
+            for (const auto &rom : {wave, party}) {
+                QVERIFY(pix.start(rom));
+                QTRY_COMPARE_WITH_TIMEOUT(pix.firmware(), QFileInfo(rom).canonicalFilePath(), 20000);
+                QCOMPARE(pix.libraryKey(), rom == wave ? QString("pix/wave2") : QString("pix/party"));
+                QVERIFY(!pix.image().isNull());
+                pix.savePreview();
+                pix.stop();
+                QTRY_VERIFY_WITH_TIMEOUT(!pix.running(), 10000);
+            }
+        }
+        PixDevice reopened(folder.path());
+        reopened.setVolume(0);
+        QCOMPARE(reopened.profiles().size(), 2);
+        QCOMPARE(reopened.libraryKey(), QString("pix/party"));
+        QVERIFY(reopened.start(wave));
+        QTRY_COMPARE_WITH_TIMEOUT(reopened.libraryKey(), QString("pix/wave2"), 20000);
+        reopened.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!reopened.running(), 10000);
+        QVERIFY(reopened.changeProfile("party", true));
+        QCOMPARE(reopened.profiles().size(), 1);
+        QCOMPARE(reopened.firmware(), QFileInfo(wave).canonicalFilePath());
+        QVERIFY(QFileInfo::exists(wave) && QFileInfo::exists(party));
+    }
+
+    void pixLibraryNavigation()
+    {
+        const auto firmware = qEnvironmentVariable("TAMA_TEST_PIX_ROM");
+        if (firmware.isEmpty()) QSKIP("Pix firmware probe disabled");
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto wakeSave = qEnvironmentVariable("TAMA_TEST_PIX_WAKE_SAVE");
+        const auto photoDir = qEnvironmentVariable("TAMA_TEST_PIX_PHOTO_DIR");
+        if (!wakeSave.isEmpty()) {
+            const auto id = QCryptographicHash::hash(QFileInfo(firmware).canonicalFilePath().toUtf8(),
+                                                     QCryptographicHash::Sha256).toHex();
+            QVERIFY(QDir(folder.path()).mkdir("pix"));
+            QVERIFY(QFile::copy(wakeSave, folder.filePath("pix/" + QString::fromLatin1(id) + ".tamasave")));
+            if (!photoDir.isEmpty()) {
+                Storage::configureApplicationClock(folder.filePath("clock"));
+                QVERIFY(QFile::copy(wakeSave + ".rtc", folder.filePath("pix/" + QString::fromLatin1(id) + ".tamasave.rtc")));
+            }
+        }
+        Controller app(folder.path());
+        Digimon digimon(folder.path());
+        PixDevice pix(folder.path());
+        pix.setVolume(0);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("app", &app);
+        engine.rootContext()->setContextProperty("digimon", &digimon);
+        engine.rootContext()->setContextProperty("pix", &pix);
+        engine.addImageProvider("digimon", new TestImage<Digimon>(digimon));
+        engine.addImageProvider("lcd", new TestLcd(app));
+        engine.addImageProvider("pix", new TestImage<PixDevice>(pix));
+        engine.load(QUrl("qrc:/qml/Desktop.qml"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *view = window->findChild<QObject *>("emulatorView");
+        QVERIFY(view);
+        QString idl;
+        const auto idlPath = qEnvironmentVariable("TAMA_TEST_SWITCH_IDL");
+        if (!idlPath.isEmpty()) {
+            app.add(idlPath, "idl");
+            QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("play"), 15000);
+            idl = app.currentId();
+            QVERIFY(!idl.isEmpty());
+        }
+        QVERIFY(QMetaObject::invokeMethod(view, "openPix", Q_ARG(QVariant, QVariant(firmware))));
+        QTRY_COMPARE_WITH_TIMEOUT(pix.firmware(), QFileInfo(firmware).canonicalFilePath(), 20000);
+        QVERIFY(!pix.image().isNull());
+#ifdef Q_OS_WIN
+        QCOMPARE(pix.cameraIndex(), -1);
+#endif
+        for (const auto &camera : pix.cameras()) {
+            QVERIFY(!camera.toString().contains("Quest", Qt::CaseInsensitive));
+            QVERIFY(!camera.toString().contains("Oculus", Qt::CaseInsensitive));
+        }
+        QCOMPARE(view->property("screen").toString(), QString("pix"));
+        auto *pixView = window->findChild<QQuickItem *>("pixView");
+        QVERIFY(pixView);
+        const auto timings = qEnvironmentVariable("TAMA_TEST_PIX_DISPLAY_TIMINGS");
+        if (!timings.isEmpty()) {
+            // Offscreen software renderer. Sample changed LCD frames only,
+            // independently of audio playback or the PCM packet count.
+            QFile trace(timings);
+            QVERIFY(trace.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            int previous = -1;
+            QElapsedTimer elapsed;
+            elapsed.start();
+            const auto recording = connect(window, &QQuickWindow::frameSwapped, &pix, [&] {
+                if (previous == pix.frameNumber()) return;
+                previous = pix.frameNumber();
+                const auto image = pix.image();
+                const auto bytes = QByteArray::fromRawData(reinterpret_cast<const char *>(image.constBits()),
+                                                          int(image.sizeInBytes()));
+                trace.write(QByteArray::number(elapsed.nsecsElapsed()) + " " +
+                            QByteArray::number(previous) + " " +
+                            QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex() + "\n");
+            }, Qt::QueuedConnection);
+            QEventLoop loop;
+            QTimer input;
+            input.setTimerType(Qt::PreciseTimer);
+            int presses = 0;
+            connect(&input, &QTimer::timeout, &loop, [&] {
+                if (presses == 60) loop.quit();
+                else QTest::keyClick(window, presses++ % 2 ? Qt::Key_3 : Qt::Key_1);
+            });
+            QTimer::singleShot(6500, &loop, [&] { input.start(1000); });
+            loop.exec();
+            disconnect(recording);
+            QVERIFY(trace.size() > 0);
+            return;
+        }
+        auto *selector = pixView->findChild<QQuickItem *>("pixSourceSelector");
+        QVERIFY(selector);
+        QCOMPARE(selector->isVisible(), !pix.cameras().isEmpty());
+        auto *pixLcd = pixView->findChild<QQuickItem *>("pixLcd");
+        auto *pixPlate = pixView->findChild<QQuickItem *>("pixFaceplate");
+        QVERIFY(pixLcd && pixPlate);
+        QCOMPARE(pix.speedMultiplier(), 1);
+        QTest::keyPress(window, Qt::Key_F6);
+        QTRY_COMPARE(pix.speedMultiplier(), 30);
+        QTest::keyRelease(window, Qt::Key_F6);
+        QTRY_COMPARE(pix.speedMultiplier(), 1);
+        app.deviceOption("fastForward", 0);
+        QTRY_COMPARE(pix.speedMultiplier(), 0);
+        app.deviceOption("fastForward", 1);
+        QTRY_COMPARE(pix.speedMultiplier(), 1);
+        if (qEnvironmentVariableIsSet("TAMA_TEST_PIX_LAYOUT")) {
+            pixView->setProperty("displayMode", 1);
+            QTRY_VERIFY(qAbs(pixLcd->width() - pixView->width()) < 1);
+            QCOMPARE(pixLcd->height(), pixLcd->width());
+            pixView->setProperty("displayMode", 2);
+            const QDir plates(":/tama/faceplates");
+            const auto files = plates.entryList({"*.png"}, QDir::Files);
+            QVERIFY(!files.isEmpty());
+            for (const auto &file : files) {
+                pixView->setProperty("plateSource", QUrl("qrc:/tama/faceplates/" + file));
+                QTRY_VERIFY(pixPlate->parentItem()->property("framed").toBool());
+                const QRectF screen(pixLcd->x(), pixLcd->y(), pixLcd->width(), pixLcd->height());
+                const auto x = pixPlate->width() / 2042, y = pixPlate->height() / 1926;
+                QVERIFY(screen.contains(QRectF(pixPlate->x() + 433*x, pixPlate->y() + 383*y,
+                                               1168*x, 1214*y)));
+                QVERIFY(pixPlate->x() >= 0 && pixPlate->y() >= 0);
+            }
+            qInfo() << "Pix faceplates checked" << files.size();
+        }
+        if (!photoDir.isEmpty()) {
+            pix.setVolume(70);
+            pix.setKeepDisplayOn(false);
+            auto *photo = pixView->findChild<QQuickItem *>("pixShutter");
+            QVERIFY(photo && photo->isVisible());
+            int i = 0;
+            auto snapshot = [&] {
+                pix.image().save(photoDir + "/" + QString::number(i++) + ".png");
+            };
+            QTest::qWait(9500);
+            snapshot();
+            for (int key : {1,1,1,1,1,1,1,2,2,2}) {
+                QTest::keyClick(window, Qt::Key_0 + key);
+                QTest::qWait(2600);
+                snapshot();
+            }
+            QTest::qWait(6500);
+            snapshot();
+            for (bool keyboard : {true,false}) {
+                QSignalSpy changes(&pix, &PixDevice::frameChanged);
+                if (keyboard) QTest::keyClick(window, Qt::Key_Space);
+                else {
+                    const auto center = photo->mapToScene(QPointF(photo->width()/2, photo->height()/2)).toPoint();
+                    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
+                    QTest::qWait(350);
+                    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, center);
+                }
+                for (int j = 0; j < 20; ++j) {
+                    QTest::qWait(1000);
+                    snapshot();
+                }
+                qInfo() << "photo frames" << keyboard << changes.size();
+                QVERIFY(changes.size() > 5);
+            }
+            return;
+        }
+        if (!wakeSave.isEmpty()) {
+            auto lit = [&pix] {
+                const auto image = pix.image().convertToFormat(QImage::Format_RGB888);
+                return !image.isNull() && std::any_of(image.constBits(), image.constBits() + image.sizeInBytes(),
+                                                      [](uchar value) { return value != 0; });
+            };
+            QTest::qWait(15000);
+            QVERIFY(lit());
+            QTRY_VERIFY_WITH_TIMEOUT(!lit(), 150000);
+            QTest::qWait(2000);
+            QTest::keyClick(window, Qt::Key_2);
+            QTest::qWait(4000);
+            QVERIFY(!lit());
+            QTest::keyClick(window, Qt::Key_Space);
+            QTRY_VERIFY_WITH_TIMEOUT(lit(), 15000);
+            QTest::qWait(7500);
+            QVERIFY(lit());
+        }
+        auto *pads = pixView->findChild<QQuickItem *>("pixTouchButtons");
+        QVERIFY(pads);
+        QSignalSpy taps(pads, SIGNAL(levelMaskChanged()));
+        QSignalSpy swipes(pads, SIGNAL(swiped(int)));
+        QVERIFY(taps.isValid() && swipes.isValid());
+        auto *surface = pixView->findChild<QQuickItem *>("pixGestureSurface");
+        QVERIFY(surface && surface->isEnabled());
+        for (const int x : {int(surface->width()/2), 8}) {
+            const auto start = surface->mapToScene(QPointF(x, surface->height()/4)).toPoint();
+            const auto end = start + QPoint(3, 70);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+            QTest::mouseMove(window, end);
+            QTRY_COMPARE_WITH_TIMEOUT(swipes.size(), 1, 200);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+            QCOMPARE(swipes.size(), 1);
+            QCOMPARE(swipes.takeFirst().at(0).toInt(), 2);
+            QVERIFY(taps.isEmpty());
+        }
+        const auto diameter = pads->property("diameter").toReal();
+        const auto pitch = pads->property("pitch").toReal();
+        const auto arc = pads->property("arc").toReal();
+        const auto padCenter = [&](int index) {
+            return pads->mapToScene(QPointF(index * pitch + (diameter + 12) / 2,
+                                      (index == 1 ? arc : 0) + (diameter + 12) / 2)).toPoint();
+        };
+        for (int pad = 0; pad < 3; ++pad) {
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, padCenter(pad));
+            QCOMPARE(pads->property("levelMask").toInt(), 1 << pad);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, padCenter(pad));
+            QTRY_COMPARE_WITH_TIMEOUT(pads->property("levelMask").toInt(), 0, 300);
+            QCOMPARE(taps.size(), 2);
+            taps.clear();
+        }
+        for (bool right : {true, false}) {
+            const auto start = padCenter(right ? 0 : 2);
+            const auto finish = padCenter(right ? 2 : 0);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+            QTest::mouseMove(window, start + QPoint(right ? 8 : -8, 0));
+            QVERIFY(swipes.isEmpty());
+            QTest::mouseMove(window, finish);
+            QTRY_COMPARE_WITH_TIMEOUT(swipes.size(), 1, 200);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, finish);
+            QCOMPARE(swipes.size(), 1);
+            QCOMPARE(swipes.takeFirst().at(0).toInt(), int(right));
+            QCOMPARE(pads->property("levelMask").toInt(), 0);
+        }
+        for (int dy : {-48, 48}) {
+            const auto start = padCenter(1);
+            const auto finish = start + QPoint(0, dy);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+            QTest::mouseMove(window, finish);
+            QTRY_COMPARE_WITH_TIMEOUT(swipes.size(), 1, 200);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, finish);
+            QCOMPARE(swipes.size(), 1);
+            QCOMPARE(swipes.takeFirst().at(0).toInt(), 2);
+            QCOMPARE(pads->property("levelMask").toInt(), 0);
+        }
+        QVERIFY(pixView->setProperty("dpadShutter", true));
+        pixView->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(swipes.size(), 4);
+        for (int direction : {0, 1, 2, 2})
+            QCOMPARE(swipes.takeFirst().at(0).toInt(), direction);
+        for (const auto &binding : {qMakePair(Qt::Key_1, 1), qMakePair(Qt::Key_2, 2),
+                                    qMakePair(Qt::Key_3, 4), qMakePair(Qt::Key_Select, 8),
+                                    qMakePair(Qt::Key_Return, 8), qMakePair(Qt::Key_Enter, 8)}) {
+            QVariant bit;
+            QVERIFY(QMetaObject::invokeMethod(pixView, "keyBit", Q_RETURN_ARG(QVariant, bit),
+                                              Q_ARG(QVariant, QVariant(int(binding.first)))));
+            QCOMPARE(bit.toInt(), binding.second);
+        }
+        auto *photo = pixView->findChild<QQuickItem *>("pixShutter");
+        auto *left = window->findChild<QQuickItem *>("backSoftKey");
+        auto *right = window->findChild<QQuickItem *>("menuSoftKey");
+        QVERIFY(photo && photo->isVisible() && left && right);
+        const auto uiPath = qEnvironmentVariable("TAMA_TEST_PIX_UI");
+        if (!uiPath.isEmpty()) {
+            QTest::qWait(7500);
+            auto grab = qobject_cast<QQuickItem *>(view)->grabToImage();
+            QVERIFY(grab);
+            QTRY_VERIFY(!grab->image().isNull());
+            QVERIFY(grab->image().save(uiPath));
+        }
+        const auto center = [](QQuickItem *item) {
+            return item->mapToScene(QPointF(item->width()/2, item->height()/2)).toPoint();
+        };
+        QCOMPARE(center(photo).x(), window->width()/2);
+        QCOMPARE(photo->size(), QSizeF(96, 44));
+        QCOMPARE(left->size(), QSizeF(84, 66));
+        QCOMPARE(right->size(), left->size());
+        auto *deviceTitle = pixView->findChild<QQuickItem *>("deviceTitle");
+        QVERIFY(deviceTitle);
+        QCOMPARE(deviceTitle->property("font").value<QFont>().pixelSize(), 22);
+        QCOMPARE(center(deviceTitle).x(), window->width()/2);
+        QCOMPARE(center(photo).y(), center(left).y());
+        QCOMPARE(center(left).y(), center(right).y());
+        QVERIFY(center(left).x() < center(photo).x() && center(photo).x() < center(right).x());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(right));
+        QTRY_COMPARE(view->property("screen").toString(), QString("menu"));
+        // Qt 5 QTest's ASCII conversion asserts on phone context keys.
+        const auto softKey = [window](int key) {
+            for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+                QKeyEvent event(type, key, Qt::NoModifier);
+                QCoreApplication::sendEvent(window, &event);
+            }
+        };
+        softKey(Qt::Key_Context1);
+        QTRY_COMPARE(view->property("screen").toString(), QString("pix"));
+        const auto snapshot = [view](const QString &name) {
+            const auto directory = qEnvironmentVariable("TAMA_TEST_NAV_UI");
+            if (directory.isEmpty()) return;
+            QTest::qWait(350);
+            auto grab = qobject_cast<QQuickItem *>(view)->grabToImage();
+            QVERIFY(grab);
+            QTRY_VERIFY(!grab->image().isNull());
+            QVERIFY(grab->image().save(QDir(directory).filePath(name + ".png")));
+        };
+        softKey(Qt::Key_Context2);
+        auto *menuList = window->findChild<QQuickItem *>("menuList");
+        QVERIFY(menuList);
+        softKey(Qt::Key_Down);
+        QCOMPARE(menuList->property("currentIndex").toInt(), 1);
+        snapshot("menu");
+        softKey(Qt::Key_Up);
+        QCOMPARE(menuList->property("currentIndex").toInt(), 0);
+        softKey(Qt::Key_Select);
+        QTRY_COMPARE(view->property("screen").toString(), QString("pix"));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(left));
+        QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+        auto *tiles = window->findChild<QQuickItem *>("vPetLibraryGrid");
+        QVERIFY(tiles);
+        if (tiles->property("count").toInt() > 1) {
+            softKey(Qt::Key_Right);
+            QCOMPARE(tiles->property("currentIndex").toInt(), 1);
+            softKey(Qt::Key_Up);
+            QCOMPARE(tiles->property("currentIndex").toInt(), 1);
+            softKey(Qt::Key_Left);
+            QCOMPARE(tiles->property("currentIndex").toInt(), 0);
+        }
+        snapshot("library");
+        softKey(Qt::Key_Context2);
+        QTRY_COMPARE(view->property("screen").toString(), QString("libraryMenu"));
+        softKey(Qt::Key_Back);
+        QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_COMPARE(view->property("screen").toString(), QString("pix"));
+        QTest::keyClick(window, Qt::Key_F2);
+        QTRY_COMPARE(view->property("screen").toString(), QString("menu"));
+        softKey(Qt::Key_Menu);
+        QTRY_COMPARE(view->property("screen").toString(), QString("pix"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(view->property("screen").toString(), QString("menu"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(view->property("screen").toString(), QString("pix"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+        QVERIFY(pix.preview().isLocalFile());
+        softKey(Qt::Key_Select);
+        QTRY_COMPARE(view->property("screen").toString(), QString("pix"));
+        const auto classics = qEnvironmentVariable("TAMA_TEST_CLASSIC_ROMS");
+        if (!classics.isEmpty() && wakeSave.isEmpty()) {
+            QSignalSpy restarts(&pix, &PixDevice::sessionReady);
+            QTest::qWait(7500);
+            for (const bool pause : {false, true}) {
+                if (pause) pix.togglePause();
+                QTest::keyClick(window, Qt::Key_F1);
+                QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+                const auto archive = pause ? QString() : QDir(classics).filePath("digimon.zip");
+                QVERIFY(QMetaObject::invokeMethod(view, "openDigimon",
+                    Q_ARG(QVariant, QVariant("digimon")), Q_ARG(QVariant, QVariant(archive)),
+                    Q_ARG(QVariant, QVariant())));
+                QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("digimonPlay"), 20000);
+                QVERIFY(pix.running() && pix.parked() && digimon.running());
+                QTest::qWait(500);
+                const auto savedFrame = pix.frameNumber();
+                QTest::qWait(1800);
+                QCOMPARE(pix.frameNumber(), savedFrame);
+                QTest::keyClick(window, Qt::Key_F1);
+                QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+                QVERIFY(QMetaObject::invokeMethod(view, "openPix", Q_ARG(QVariant, QVariant(pix.firmware()))));
+                QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("pix"), 15000);
+                QVERIFY(pix.running() && !pix.parked() && !digimon.running());
+                QCOMPARE(app.property("lastPet").toString(), QString("pix/default"));
+                QCOMPARE(pix.isPaused(), pause);
+                if (pause) {
+                    QTest::qWait(250);
+                    QCOMPARE(pix.frameNumber(), savedFrame);
+                    pix.togglePause();
+                } else {
+                    QTRY_VERIFY_WITH_TIMEOUT(pix.property("catchUpSeconds").toInt() > 0, 4000);
+                    auto *player = window->findChild<QQuickItem *>("pixView");
+                    QVERIFY(player);
+                    auto *overlay = player->findChild<QQuickItem *>("catchUpOverlay");
+                    auto *display = player->findChild<QQuickItem *>("pixLcd");
+                    QVERIFY(overlay && display && overlay->isVisible());
+                    QCOMPARE(overlay->size(), display->size());
+                    QCOMPARE(overlay->property("color").value<QColor>().alpha(), QColor::fromRgbF(0, 0, 0, 0.7).alpha());
+                    QVERIFY(!player->findChild<QQuickItem *>("pixShutter")->isEnabled());
+                    QVERIFY(!player->findChild<QQuickItem *>("pixTouchButtons")->isEnabled());
+                    QTest::keyPress(window, Qt::Key_Space);
+                    QCOMPARE(player->property("held").toInt(), 0);
+                    QTest::keyRelease(window, Qt::Key_Space);
+                    QTest::keyClick(window, Qt::Key_1);
+                    QCOMPARE(player->property("held").toInt(), 0);
+                    const auto path = qEnvironmentVariable("TAMA_TEST_CATCHUP_UI");
+                    if (!path.isEmpty()) {
+                        auto grab = qobject_cast<QQuickItem *>(view)->grabToImage();
+                        QVERIFY(grab);
+                        QTRY_VERIFY(!grab->image().isNull());
+                        QVERIFY(grab->image().save(path));
+                    }
+                    QTest::keyClick(window, Qt::Key_F2);
+                    QCOMPARE(view->property("screen").toString(), QString("menu"));
+                    QTest::keyClick(window, Qt::Key_F1);
+                    QCOMPARE(view->property("screen").toString(), QString("pix"));
+                    QTRY_COMPARE_WITH_TIMEOUT(pix.property("catchUpSeconds").toInt(), 0, 15000);
+                }
+                QCOMPARE(restarts.count(), 0);
+                QVERIFY(!pix.image().isNull());
+            }
+        }
+        if (!idl.isEmpty()) {
+            QSignalSpy restarted(&pix, &PixDevice::sessionReady);
+            QTest::keyClick(window, Qt::Key_F1);
+            QVERIFY(QMetaObject::invokeMethod(view, "openTama", Q_ARG(QVariant, QVariant(idl))));
+            QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("play"), 15000);
+            QVERIFY(pix.parked() && pix.running());
+            QTest::qWait(2500);
+            QTest::keyClick(window, Qt::Key_F1);
+            QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE_WITH_TIMEOUT(view->property("screen").toString(), QString("pix"), 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(pix.property("catchUpSeconds").toInt() > 0, 4000);
+            QTRY_COMPARE_WITH_TIMEOUT(pix.property("catchUpSeconds").toInt(), 0, 15000);
+            QVERIFY(!pix.parked() && pix.running());
+            QCOMPARE(restarted.count(), 0);
+        }
+        pix.togglePause();
+        QVERIFY(pix.isPaused());
+        QTest::qWait(150);
+        const auto pausedFrame = pix.frameNumber();
+        QTest::qWait(250);
+        QCOMPARE(pix.frameNumber(), pausedFrame);
+        pix.save();
+        QTRY_VERIFY_WITH_TIMEOUT(!QDir(folder.filePath("pix")).entryList({"*.rtc"}, QDir::Files).isEmpty(), 5000);
+        pix.togglePause();
+        QVERIFY(!pix.isPaused());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Right);
+        pix.stop();
+        QTRY_VERIFY(!pix.running());
+        PixDevice reopened(folder.path());
+        QCOMPARE(reopened.firmware(), QFileInfo(firmware).canonicalFilePath());
+        QTest::qWait(1500);
+        QVERIFY(reopened.start(firmware));
+        QTRY_VERIFY_WITH_TIMEOUT(reopened.property("catchUpSeconds").toInt() > 0, 10000);
+        QVERIFY(reopened.image().isNull());
+        QTRY_COMPARE_WITH_TIMEOUT(reopened.property("catchUpSeconds").toInt(), 0, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!reopened.image().isNull(), 10000);
+        reopened.stop();
+        QTRY_VERIFY(!reopened.running());
+        QVERIFY(reopened.changeLibraryEntry(true));
+        QVERIFY(reopened.firmware().isEmpty());
+        QVERIFY(QFileInfo::exists(firmware));
+    }
+
+    void pixNativeFailureRecovery()
+    {
+        if (qEnvironmentVariableIsEmpty("TAMA_TEST_PIX_PYTHON")) QSKIP("Pix worker probe disabled");
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QFile worker(folder.filePath("worker.py"));
+        QVERIFY(worker.open(QIODevice::WriteOnly));
+        worker.write(R"py(
+import struct
+import sys
+import time
+frame = bytes(128 * 128 * 3)
+sys.stdout.buffer.write(struct.pack("<cI", b"F", len(frame)) + frame)
+sys.stdout.buffer.flush()
+time.sleep(0.25)
+sys.exit(3)
+)py");
+        worker.close();
+        const auto oldWorker = qgetenv("TAMA_PIX_WORKER");
+        const auto oldPython = qgetenv("TAMA_PIX_PYTHON");
+        qputenv("TAMA_PIX_WORKER", worker.fileName().toLocal8Bit());
+        qputenv("TAMA_PIX_PYTHON", qgetenv("TAMA_TEST_PIX_PYTHON"));
+        PixDevice pix(folder.path());
+        QSignalSpy sessions(&pix, &PixDevice::sessionReady);
+        const bool started = pix.start(worker.fileName());
+        QTRY_COMPARE_WITH_TIMEOUT(sessions.size(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!pix.running(), 5000);
+        qputenv("TAMA_PIX_WORKER", oldWorker);
+        qputenv("TAMA_PIX_PYTHON", oldPython);
+        QVERIFY(started);
+        QCOMPARE(sessions.size(), 2);
+        QVERIFY(!pix.status().isEmpty());
+    }
+
     void nativeColorSession()
     {
         const auto roms = QString::fromLocal8Bit(qgetenv("TAMA_TEST_COLOR_ROMS"));
@@ -810,10 +1661,6 @@ private slots:
         QTest::qWait(120);
         app.buttons(0);
         QTest::qWait(600);
-        qInfo() << "TEST_TONE_MS" << QDateTime::currentMSecsSinceEpoch();
-        app.testSound();
-        QCOMPARE(app.property("notice").toString(), QString("Playing a test tone."));
-        QTest::qWait(800);
         app.stop();
         QTRY_VERIFY(!app.busy());
     }
@@ -879,6 +1726,10 @@ private slots:
             QTRY_VERIFY(lcd->property("width").toInt() > 128);
             const double fittedPixels = std::floor(128 * lcd->property("fit").toDouble() + 0.00001);
             QCOMPARE(lcd->property("width").toDouble() * lcd->property("dpr").toDouble(), fittedPixels);
+            QTest::keyClick(window, Qt::Key_F1);
+            QTRY_COMPARE(view->property("screen").toString(), QString("library"));
+            QTest::keyClick(window, Qt::Key_F1);
+            QTRY_COMPARE(view->property("screen").toString(), QString("play"));
             QTest::keyClick(window, Qt::Key_Asterisk);
             QTRY_COMPARE(view->property("screen").toString(), QString("menu"));
             QTest::keyClick(window, Qt::Key_Return);
@@ -939,7 +1790,16 @@ private slots:
         QCOMPARE(reopened.profiles().size(), 2);
         const QString second = reopened.profiles().last().toMap().value("id").toString();
         QVERIFY(second != id);
-        QVERIFY(!QFileInfo::exists(folder.filePath(second + "/game.tamasave")));
+        const auto initial = Storage::read(folder.filePath(second + "/game.tamasave"), 16 * 1024 * 1024);
+        QByteArray flash, state;
+        qint64 stamp = 0;
+        double pending = 0;
+        QVERIFY(Storage::unpack(initial, QCryptographicHash::hash(rom, QCryptographicHash::Sha256),
+                                0x800000, flash, state, stamp, pending));
+        QCOMPARE(flash.mid(0xe000, 8192), QByteArray(8192, char(0xff)));
+        QCOMPARE(flash.left(0xe000), rom.left(0xe000));
+        QCOMPARE(flash.mid(0x10000, rom.size()-0x10000), rom.mid(0x10000));
+        QCOMPARE(Storage::read(path, rom.size()), rom);
         reopened.save();
         QTRY_VERIFY(QFileInfo::exists(folder.filePath(second + "/game.tamasave")));
         reopened.remove(second);

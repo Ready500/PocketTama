@@ -18,6 +18,7 @@ public:
     ~Worker() override;
     void open(const QString &directory, const QString &model, bool fresh, bool compensate);
     void save(bool report = false);
+    void hardwareReset();
     void setActive(bool active);
     void setDisplayOn(bool on);
     void setAgeSpeed(int multiplier);
@@ -63,6 +64,7 @@ private:
     double offlinePending = 0;
     int shownDebt = -1;
     int buttons = 0, volume = 0;
+    int wakeFrames = 0;
     bool displayOn = true, active = false, paused = false, background = true, catchUp = true, autosave = true;
     bool writesBlocked = false, audioUnavailable = false;
     bool audioSmoothing = false;

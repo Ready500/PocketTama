@@ -1,4 +1,5 @@
 #include "digimon.h"
+#include "emulationspeed.h"
 #include "p1core.h"
 #include "storage.h"
 #include "../vendor/miniz/miniz.h"
@@ -183,6 +184,7 @@ void Digimon::startP1(const QString &file)
         else notice = tr("The device save could not be loaded and will be kept.");
     }
     catchUpSeconds = int((connectionDebtMs + 999) / 1000);
+    p1_keys(0);
     canKeepDisplayOn = false;
     paused = false;
     inputState = '0';
@@ -191,6 +193,7 @@ void Digimon::startP1(const QString &file)
     prepareAudio();
     phase = Playing;
     connectionClock.start();
+    updateRunInterval();
     connectionTimer.start();
     connectionPaintTimer.start();
     if (audioSink) audioPump.start();
@@ -201,10 +204,8 @@ void Digimon::startP1(const QString &file)
 
 void Digimon::setAgeSpeed(int multiplier)
 {
-    switch (multiplier) {
-    case 2: case 4: case 10: case 30: ageSpeed = unsigned(multiplier); break;
-    default: ageSpeed = 1; break;
-    }
+    ageSpeed = emulationSpeed(multiplier);
+    updateRunInterval();
 }
 
 void Digimon::advanceP1()
@@ -213,12 +214,13 @@ void Digimon::advanceP1()
     const auto elapsed = now - connectionTimeMs;
     connectionTimeMs = now;
     const bool catchingUp = connectionDebtMs > 0;
-    p1_set_age_speed(catchUpSeconds > 0 ? 1 : ageSpeed);
-    connectionDebtMs += elapsed;
+    p1_set_age_speed(1);
+    const bool unlimited = !catchingUp && !ageSpeed;
+    if (!catchingUp) connectionDebtMs += elapsed * ageSpeed;
     QElapsedTimer budget;
     budget.start();
     do {
-        const auto batch = qMin<qint64>(connectionDebtMs, 64);
+        const auto batch = unlimited ? 64 : qMin<qint64>(connectionDebtMs, 64);
         const auto clocks = batch * ClockRate + p1TickFraction;
         p1TickFraction = int(clocks % 1000);
         if (!p1_run(uint32_t(clocks / 1000))) {
@@ -228,14 +230,16 @@ void Digimon::advanceP1()
             fail(tr("The Epson CPU stopped."));
             return;
         }
-        connectionDebtMs -= batch;
-    } while (connectionDebtMs > 0 && budget.elapsed() < 5);
+        if (!unlimited) connectionDebtMs -= batch;
+    } while ((unlimited || connectionDebtMs > 0) && budget.elapsed() < 5);
 
-    const double tone = connectionDebtMs > 0 ? 0 : p1_frequency();
+    const double tone = connectionDebtMs > 0 || ageSpeed != 1 ? 0 : p1_frequency();
     if (tone != (colorAudioTone ? colorAudioFrequency : 0)) {
         renderColorAudio();
         colorAudioTone = tone > 0;
-        colorAudioFrequency = tone;
+        // Let the oscillator continue through its release instead of
+        // freezing the last sample into a short DC pulse.
+        if (tone > 0) colorAudioFrequency = tone;
     }
     const int remaining = int((connectionDebtMs + 999) / 1000);
     if ((catchingUp || catchUpSeconds > 0) && catchUpSeconds != remaining) {

@@ -63,6 +63,13 @@ void p1_open(const uint8_t *rom, size_t size, int digimon)
     memset(program, 0xff, sizeof program);
     for (unsigned i = 0; i < size / 2 && i < sizeof program / sizeof *program; ++i)
         program[i] = ((rom[2*i] << 8) | rom[2*i+1]) & 0x0fff;
+    p1_hardware_reset();
+}
+
+void p1_hardware_reset(void)
+{
+    memset(dots, 0, sizeof dots);
+    p1_shot = 0;
     tick_counter = target_tick = call_depth = scaled_cycle_accumulator = previous_cycles = cpu_halted = 0;
     clk_timer_2hz_timestamp = clk_timer_4hz_timestamp = clk_timer_8hz_timestamp = 0;
     clk_timer_16hz_timestamp = clk_timer_32hz_timestamp = clk_timer_64hz_timestamp = 0;
@@ -73,7 +80,7 @@ void p1_open(const uint8_t *rom, size_t size, int digimon)
     memset(inputs, 0, sizeof inputs);
     keys = 0;
     sounding = 0;
-    frequency = digimon ? 4096 : 0;
+    frequency = p1_digimon ? 4096 : 0;
     cpu_init(program, NULL, 32768);
     hw_init();
     cpu_set_speed(0);

@@ -2,6 +2,9 @@
 #include "storage.h"
 #include "p1core.h"
 #include "gpce4.h"
+extern "C" {
+#include "../vendor/connection-v3/v3cpu.h"
+}
 
 #include <QDir>
 #include <QDebug>
@@ -9,6 +12,7 @@
 #include <QAudioDeviceInfo>
 #include <QFile>
 #include <QFileInfo>
+#include <QDateTime>
 #include <QDomDocument>
 #include <QPainter>
 #include <QSvgRenderer>
@@ -110,9 +114,28 @@ Digimon::Digimon(const QString &path) : root(path + "/digimon")
     });
     connectionTimer.setTimerType(Qt::PreciseTimer);
     connectionTimer.setInterval(4);
-    connect(&connectionTimer, &QTimer::timeout, this, [this] { if (colorCore) advanceColor(); else if (usesEpsonCore()) advanceP1(); else advanceConnection(); });
+    connect(&connectionTimer, &QTimer::timeout, this, [this] {
+        const bool replay = catchUpSeconds > 0;
+        if (colorCore) {
+            advanceColor();
+            if (colorCore && foreground && !catchUpSeconds && ageSpeed == 1) paintColor();
+        }
+        else if (usesEpsonCore()) advanceP1();
+        else advanceConnection();
+        if (replay && !catchUpSeconds) connectionTimeMs = connectionClock.elapsed();
+        updateRunInterval();
+    });
+    connectionPaintTimer.setTimerType(Qt::PreciseTimer);
     connectionPaintTimer.setInterval(16);
     connect(&connectionPaintTimer, &QTimer::timeout, this, [this] { if (colorCore) paintColor(); else if (usesEpsonCore()) paintP1(); else paintConnection(); });
+}
+
+void Digimon::updateRunInterval()
+{
+    // Zero-interval timers run the next bounded batch as soon as the GUI
+    // event loop is free, while leaving menu and window events serviceable.
+    const int interval = catchUpSeconds || !ageSpeed ? 0 : (isConnection() && foreground ? 2 : 4);
+    if (connectionTimer.interval() != interval) connectionTimer.setInterval(interval);
 }
 
 Digimon::~Digimon() { stop(); }
@@ -206,10 +229,12 @@ void Digimon::togglePause()
         if (usesEpsonCore()) p1_keys(0);
         colorInput.clear();
         connectionTimer.stop();
-        audioPcm.clear();
+        prepareAudio();
     } else {
         connectionTimeMs = connectionClock.elapsed();
-        connectionTimer.start();
+        prepareAudio();
+        if (audioSink && usesEpsonCore()) audioPump.start();
+        if (!colorCore || foreground) connectionTimer.start();
     }
     emit changed();
 }
@@ -391,8 +416,12 @@ bool Digimon::prepareClassicSegments(const QByteArray &svg)
         if (key.isEmpty()) continue;
         const auto id = node.attribute("id");
         if (id.isEmpty() || !renderer.elementExists(id)) return false;
-        const QRectF placed = viewport.mapRect(
-            renderer.transformForElement(id).mapRect(renderer.boundsOnElement(id)));
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+        const auto transform = renderer.transformForElement(id);
+#else
+        const auto transform = renderer.matrixForElement(id);
+#endif
+        const QRectF placed = viewport.mapRect(transform.mapRect(renderer.boundsOnElement(id)));
         const QRect area = placed.toAlignedRect().intersected(QRect(0, 0, 320, 310));
         QImage mask(area.size(), QImage::Format_ARGB32_Premultiplied);
         if (!mask.isNull()) {
@@ -464,12 +493,12 @@ void Digimon::renderColorAudio()
     const qint64 target = qint64(colorAudioClock.nsecsElapsed() * (audioRate / 1e9));
     const int count = int(qBound<qint64>(0, target - colorAudioSamples, audioRate / 10));
     colorAudioSamples = target;
-    if (testToneQueued && !audioPcm.isEmpty()) return;
-    testToneQueued = false;
     if (!count) return;
     QByteArray pcm(count * 2, '\0');
     auto *output = reinterpret_cast<uchar *>(pcm.data());
-    const double targetGain = colorAudioTone && !paused ? 9000 : 0;
+    // At 7,500 peak the fundamental plus the third and fifth harmonics
+    // give 5,594 RMS. A pure sine needs about 7,920 peak for the same level.
+    const double targetGain = colorAudioTone && !paused ? (usesEpsonCore() ? 7500 : 7920) : 0;
     const double smoothing = 1.0 - std::exp(-1.0 / (0.0015 * audioRate));
     const double step = colorAudioFrequency / audioRate;
     // The Gen 1 piezo is driven by a pulse. Its strongest measured
@@ -497,10 +526,39 @@ void Digimon::setAudioSmoothing(bool enabled)
     audioFilter.reset();
 }
 
+void Digimon::setForeground(bool active)
+{
+    if (foreground == active) return;
+    foreground = active;
+    if (!running()) return;
+    buttons(0);
+    if (colorCore) {
+        colorInput.clear();
+        colorTicks = 0;
+        connectionTimeMs = colorSaveMs = connectionClock.elapsed();
+        if (!active) {
+            connectionTimer.stop();
+            connectionPaintTimer.stop();
+            saveColor();
+        } else {
+            if (!paused) connectionTimer.start();
+            connectionPaintTimer.start();
+        }
+    }
+    prepareAudio();
+    if (audioSink && usesEpsonCore()) audioPump.start();
+    updateRunInterval();
+}
+
 void Digimon::prepareAudio()
 {
-    audio.reset();
+    audioPump.stop();
     audioSink = nullptr;
+    if (audio) audio->reset();
+    audio.reset();
+    audioPcm.clear();
+    colorAudioRemainder = connectionAudioRemainder = 0;
+    connectionPhase = connectionAmplitude = connectionToneHz = 0;
     audioRate = 44100;
     audioChannels = 1;
     audioFilter.reset();
@@ -508,7 +566,7 @@ void Digimon::prepareAudio()
     colorAudioSamples = 0;
     colorAudioFrequency = colorAudioPhase = colorAudioGain = 0;
     colorAudioTone = false;
-    testToneQueued = false;
+    if (!foreground || paused) return;
     const auto device = QAudioDeviceInfo::defaultOutputDevice();
     if (!device.isNull()) {
         QAudioFormat format;
@@ -523,7 +581,7 @@ void Digimon::prepareAudio()
                 format.setChannelCount(channels);
                 if (!device.isFormatSupported(format)) continue;
                 audio.reset(new QAudioOutput(device, format));
-                const int bufferMs = isConnection() ? (audioSmoothing ? 80 : 60) : 100;
+                const int bufferMs = audioSmoothing ? 80 : (isConnection() ? 48 : 64);
                 audio->setBufferSize(rate * channels * 2 * bufferMs / 1000);
                 audio->setVolume(soundLevel / 100.0);
                 audioSink = audio->start();
@@ -545,7 +603,7 @@ void Digimon::queueAudio(const QByteArray &mono, int maximumMs)
 {
     if (!audioSink || mono.isEmpty() || mono.size() % 2) return;
     QByteArray samples = mono;
-    if (audioSmoothing && !testToneQueued) audioFilter.process(samples, audioRate);
+    if (audioSmoothing) audioFilter.process(samples, audioRate);
     if (audioChannels == 1) audioPcm.append(samples);
     else {
         for (int i = 0; i < samples.size(); i += 2) {
@@ -553,12 +611,16 @@ void Digimon::queueAudio(const QByteArray &mono, int maximumMs)
             audioPcm.append(samples.constData() + i, 2);
         }
     }
-    const int queueMs = audioSmoothing && !testToneQueued ? qMax(maximumMs, 120) : maximumMs;
+    const int queueMs = audioSmoothing ? qMax(maximumMs, 120) : maximumMs;
     int maxQueued = (audioRate * queueMs / 1000) * audioChannels * 2;
 #ifdef Q_OS_WIN
     maxQueued = qMax(maxQueued, audio->periodSize());
 #endif
-    if (audioPcm.size() > maxQueued) audioPcm.remove(0, audioPcm.size() - maxQueued);
+    if (audioPcm.size() > maxQueued) {
+        const int frameBytes = 2 * audioChannels;
+        const int excess = audioPcm.size() - maxQueued;
+        audioPcm.remove(0, excess / frameBytes * frameBytes);
+    }
     if (!audioPcm.isEmpty() && !audioPump.isActive()) audioPump.start();
 }
 
@@ -570,21 +632,18 @@ void Digimon::pumpAudio()
     }
     if (audioPcm.isEmpty()) {
         if (!usesEpsonCore()) audioPump.stop();
-        testToneQueued = false;
         return;
     }
     const int frameBytes = audioChannels * 2;
-    const int startupMs = isConnection() ? (audioSmoothing ? 40 : 24) : 60;
-    if (!testToneQueued && audio->state() == QAudio::IdleState &&
+    const int startupMs = audioSmoothing ? 40 : (isConnection() ? 20 : 32);
+    if (audio->state() == QAudio::IdleState &&
         audioPcm.size() < audioRate * frameBytes * startupMs / 1000) return;
     int writable = qMin(audioPcm.size(), audio->bytesFree()) / frameBytes * frameBytes;
 #ifdef Q_OS_WIN
-    if (!testToneQueued) {
-        // Sub-period writes consume an entire Windows wave buffer. Keep one
-        // period in the queue before submitting to avoid gaps between blocks.
-        const int period = qMax(frameBytes, audio->periodSize() / frameBytes * frameBytes);
-        writable = writable / period * period;
-    }
+    // Sub-period writes consume an entire Windows wave buffer. Keep one
+    // period in the queue before submitting to avoid gaps between blocks.
+    const int period = qMax(frameBytes, audio->periodSize() / frameBytes * frameBytes);
+    writable = writable / period * period;
 #endif
     if (writable > 0) {
         const qint64 count = audioSink->write(audioPcm.constData(), writable);
@@ -592,37 +651,14 @@ void Digimon::pumpAudio()
     }
 }
 
-void Digimon::testSound()
-{
-    if (!running()) return;
-    if (!soundLevel)
-        notice = tr("Unmute the device and raise Volume to test sound.");
-    else if (!audioSink || audio->state() == QAudio::StoppedState)
-        notice = tr("No usable audio output. Check the Windows or VM playback device.");
-    else {
-        notice = tr("Playing a test tone.");
-        audioPcm.clear();
-        testToneQueued = true;
-        queueAudio(tonePcm(880, audioRate / 3), 350);
-    }
-    emit changed();
-}
-
-QByteArray Digimon::tonePcm(double frequency, int samples) const
-{
-    QByteArray pcm(samples * 2, '\0');
-    for (int i = 0; i < samples; ++i) {
-        const int envelope = qMin(qMin(i, samples - 1 - i), 48);
-        const qint16 sample = qint16(9000 * std::sin(6.283185307179586 * frequency * i / audioRate) * envelope / 48);
-        qToLittleEndian<qint16>(sample, reinterpret_cast<uchar *>(pcm.data() + 2 * i));
-    }
-    return pcm;
-}
-
 void Digimon::buttons(int mask)
 {
     if (!running() || paused || catchUpSeconds > 0) return;
-    if (colorCore) { colorInput.setMask(uint8_t(mask & 7)); return; }
+    if (colorCore) {
+        if (!foreground) return;
+        colorInput.setMask(uint8_t(mask & 7));
+        return;
+    }
     const char next = "0123456789abcdef"[mask & (id == "tamaang" ? 15 : 7)];
     if (inputState == next) return;
     inputState = next;
@@ -630,6 +666,57 @@ void Digimon::buttons(int mask)
         p1_keys(unsigned(mask) & (id == "tamaang" ? 15u : 7u));
         return;
     }
+}
+
+void Digimon::hardwareReset()
+{
+    if (!running() || catchUpSeconds) return;
+    const auto path = root + "/" + id + "/";
+    // RAM-only pets can lose progress even on a genuine reset. Keep a
+    // separate, loadable checkpoint before changing any CPU state.
+    QByteArray snapshot;
+    QString file;
+    if (colorCore && colorSaveValid) {
+        const auto data = colorCore->saveState();
+        file = "gpce4.tamasave";
+        snapshot = Storage::snapshot(colorRomId, {},
+            QByteArray(reinterpret_cast<const char *>(data.data()), int(data.size())),
+            QDateTime::currentMSecsSinceEpoch(), 0.0);
+    } else if (usesEpsonCore() && p1SaveValid) {
+        QByteArray data(int(p1_state_size()), '\0');
+        p1_save(data.data());
+        file = "p1.tamasave";
+        snapshot = Storage::snapshot(p1RomId, {}, data, QDateTime::currentMSecsSinceEpoch(), 0.0);
+    } else if (isConnection() && connectionSaveValid) {
+        file = "connection.sta";
+        snapshot.resize(int(v3_state_size()));
+        v3_state_save(reinterpret_cast<uint8_t *>(snapshot.data()));
+    }
+    if (snapshot.isEmpty() || !Storage::write(path + file + ".pre-reset", snapshot)) {
+        notice = tr("Cannot back up the state. Reset cancelled.");
+        emit changed();
+        return;
+    }
+    inputState = '0';
+    colorInput.clear();
+    if (colorCore) {
+        colorCore = colorCore->powerCycle();
+        colorRevision = 0;
+        colorTicks = 0;
+        lcd.fill(Qt::black);
+    } else if (usesEpsonCore()) {
+        p1_hardware_reset();
+        paintP1();
+    } else {
+        v3_reset(); // Retains the EEPROM.
+        paintConnection();
+    }
+    connectionTimeMs = colorSaveMs = connectionClock.elapsed();
+    prepareAudio();
+    if (audioSink && usesEpsonCore()) audioPump.start();
+    ++frame;
+    emit frameChanged();
+    emit changed();
 }
 
 void Digimon::stop()

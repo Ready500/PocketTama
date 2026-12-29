@@ -1,4 +1,5 @@
 import QtQuick 2.6
+import "Style.js" as Style
 
 FocusScope {
     id: view
@@ -17,14 +18,54 @@ FocusScope {
     property int libraryIndex: 0
     readonly property bool libraryGridMode: screen === "library"
     property var afterDigimon: null
+    property bool pixDpadShutter: false
     property string editPurpose: ""
+
+    Loader {
+        id: pixView
+        anchors.fill: parent
+        z: 20
+        active: view.screen === "pix"
+        onLoaded: item.forceActiveFocus()
+        sourceComponent: PixView {
+            displayMode: app.options.mode
+            pixelRatio: view.pixelRatio
+            dpadShutter: view.pixDpadShutter
+            progressPercent: view.progressPercent
+            navigationKeys: [view.bindings[7], view.bindings[8], view.quitToHome ? Qt.Key_Escape : Qt.Key_Back]
+            showButtons: app.options.touch
+            showLabel: app.options.label
+            plateSource: view.faceplateImage(view.effectiveFaceplate)
+            onMenuRequested: view.go("menu")
+        }
+    }
     property int capture: -1
+    property int pendingLeft: 0
+    property bool softKeyRetry: false
     property int keyboard: 0
     property int touch: 0
     property bool angelTap: false
     property string statusText: ""
-    readonly property bool deviceActive: digimon.running || app.loaded
+    readonly property bool pixAvailable: typeof pix !== "undefined"
+    readonly property bool pixActive: pixAvailable && pix.running && !pix.parked
+    property var afterPix: null
+    readonly property bool deviceActive: pixActive || digimon.running || app.loaded
     readonly property bool digimonCatchingUp: digimon.running && digimon.catchUpSeconds > 0
+    readonly property bool catchingUp: pixActive ? pix.catchUpSeconds > 0 :
+                                       digimon.running ? digimonCatchingUp : app.loaded && app.backlog > 0
+    // Keep progress outside the Pix loader so reopening the game preserves it.
+    readonly property int secondsLeft: pixActive ? pix.catchUpSeconds :
+                                       digimon.running ? digimon.catchUpSeconds : app.backlog
+    property int replayTotal: 0
+    onSecondsLeftChanged: replayTotal = secondsLeft > 0 ? Math.max(replayTotal, secondsLeft) : 0
+    readonly property int progressPercent: replayTotal > 0 ?
+        Math.max(0, Math.min(99, Math.floor(100 * (replayTotal - secondsLeft) / replayTotal))) : 0
+    onCatchingUpChanged: if (catchingUp) {
+        keyboard = 0
+        touch = 0
+        angelTap = false
+        if (ageBoostHeld) setAgeBoost(false)
+    }
     readonly property var rows: menuRows()
     readonly property var bindings: app.options.bindings
     // Keep the saved image indices stable when changing their display names.
@@ -61,8 +102,10 @@ FocusScope {
                                       qsTr("Cyber Neon Night"), qsTr("Blue to Magenta"), qsTr("Pink to Lime")]
     readonly property var names: [qsTr("Button A"), qsTr("Button B"),
                                   qsTr("Button C"), qsTr("Menu"),
-                                  qsTr("Display"), qsTr("Sound"), qsTr("Age Boost (Hold)")]
-    readonly property var ageSpeeds: [1, 2, 4, 10, 30]
+                                  qsTr("Display"), qsTr("Sound"), qsTr("Fast Forward (Hold)"),
+                                  qsTr("Back / Library"), qsTr("Menu (right)")]
+    readonly property var ageSpeeds: [1, 2, 4, 5, 10, 30, 60, 0]
+    function speedLabel(speed) { return Number(speed) === 0 ? qsTr("Unlimited") : speed + "×" }
 
     function row(label, action, detail, preview, pet) {
         return { name: label, run: action, detail: detail || "", preview: preview || "", pet: pet || "" }
@@ -84,16 +127,60 @@ FocusScope {
         return "qrc:/digimon/backgrounds/" + index + ".png"
     }
     function resumeDevice() {
-        if (digimonCatchingUp) go("loading")
+        if (pixActive) go("pix")
         else if (deviceActive) go(digimon.running ? "digimonPlay" : "play")
     }
     function switchDevice(action) {
-        if (app.switching || afterDigimon) return
+        if (app.switching || afterDigimon || afterPix) return
         go("loading")
-        if (digimon.busy) {
+        if (pixActive) {
+            pix.savePreview()
+            pix.park()
+            action()
+        } else if (digimon.busy) {
             afterDigimon = action
             digimon.stop()
         } else action()
+    }
+    function openPix(firmware) {
+        if (pixActive && firmware === pix.firmware) { resumeDevice(); return }
+        switchDevice(function() {
+            app.closeDevice()
+            if (pix.resumeSession(firmware)) {
+                app.rememberPet(pix.libraryKey)
+                pix.setSpeed(Number(app.options.fastForward))
+                pix.setKeepDisplayOn(!!app.options.keepDisplayOn)
+                go("pix")
+            } else {
+                var start = function() { go(pix.start(firmware) ? "pix" : "library") }
+                if (pix.running) stopPixForChange(start)
+                else start()
+            }
+        })
+    }
+    function stopPixForChange(action) {
+        go("loading")
+        afterPix = action
+        pix.stop()
+    }
+    Connections {
+        target: view.pixAvailable ? pix : null
+        onChanged: if (!pix.running && view.afterPix) pixSwitchTimer.start()
+        onSessionReady: {
+            if (pix.parked) return
+            app.rememberPet(pix.libraryKey)
+            pix.setSpeed(Number(app.options.fastForward))
+            pix.setKeepDisplayOn(!!app.options.keepDisplayOn)
+        }
+    }
+    Timer {
+        id: pixSwitchTimer
+        interval: 0
+        onTriggered: {
+            var action = view.afterPix
+            view.afterPix = null
+            if (action) action()
+        }
     }
     function openTama(id) {
         if (app.loaded && app.currentId === id) { resumeDevice(); return }
@@ -109,7 +196,7 @@ FocusScope {
             digimon.setLcdColor(options.lcdColor)
             digimon.setAudioSmoothing(options.audioSmoothing)
             digimon.setKeepDisplayOn(options.keepDisplayOn)
-            digimon.setAgeSpeed(Number(options.ageSpeed))
+            digimon.setAgeSpeed(Number(options.fastForward))
             digimon.setEnglish(english === undefined ? options.digimonEnglish : english)
             digimon.start(id, archive || "")
             if (id === "digimon" && english !== undefined && digimon.running)
@@ -131,6 +218,15 @@ FocusScope {
             go("library")
             return
         }
+        if (key.indexOf("pix/") === 0) {
+            var changePix = function() {
+                if (pix.changeProfile(id, remove) && remove) app.forgetPet(key)
+                go("library")
+            }
+            if (pix.running) stopPixForChange(changePix)
+            else changePix()
+            return
+        }
         var selected = digimon.busy && digimon.modelId === id
         var change = function() {
             if (remove) {
@@ -146,16 +242,23 @@ FocusScope {
     Component.onCompleted: {
         if (app.lastPet.indexOf("digimon/") === 0)
             openDigimon(app.lastPet.slice(8), "")
+        else if (pixAvailable && app.lastPet === pix.libraryKey && pix.firmware)
+            openPix(pix.firmware)
     }
     function setAgeBoost(enabled) {
         ageBoostHeld = enabled
         app.setAgeBoost(enabled)
-        digimon.setAgeSpeed(enabled ? 30 : Number(app.options.ageSpeed))
+        digimon.setAgeSpeed(enabled ? 30 : Number(app.options.fastForward))
+        if (pixActive) pix.setSpeed(enabled ? 30 : Number(app.options.fastForward))
     }
 
     property bool ageBoostHeld: false
 
+    property bool deviceMenu: false
     function go(where) {
+        pendingLeft = 0
+        softKeyRetry = false
+        if (where === "menu" || where === "libraryMenu") deviceMenu = where === "menu"
         view.setAgeBoost(false)
         keyboard = 0
         touch = 0
@@ -163,13 +266,39 @@ FocusScope {
         if (where === "library") {
             app.savePreview()
             digimon.savePreview()
+            if (pixActive) pix.savePreview()
         }
         screen = where
-        var selection = where === "library" && rows.length ? Math.min(libraryIndex, rows.length - 1) : 0
+        var selection = where === "library" && rows.length ? Math.max(0, Math.min(libraryIndex, rows.length - 1)) : 0
+        if (!menus.item) return
         list.currentIndex = selection
         libraryGrid.currentIndex = selection
-        if (where === "edit") field.forceActiveFocus()
-        else view.forceActiveFocus()
+        if (where === "edit") {
+            field.forceActiveFocus()
+        } else {
+            // A FocusScope can retain the hidden Silica TextField's editor.
+            // Drop its entire loader branch before routing arrows to the grid.
+            menus.focus = false
+            if (where === "pix" && pixView.item) pixView.item.forceActiveFocus()
+            else view.forceActiveFocus()
+        }
+    }
+    readonly property bool inPet: screen === "pix" || screen === "play" || screen === "digimonPlay"
+    function leftKey() {
+        if (inPet) go("library")
+        else if (screen === "library") {
+            if (deviceActive || digimonCatchingUp) resumeDevice()
+            else if (quitToHome) quitRequested()
+        } else back()
+    }
+    function rightKey() {
+        if (screen === "softKeys" || screen === "keyTest") { back(); return }
+        if (capture >= 0) { capture = -1; return }
+        if (screen === "loading" && !digimonCatchingUp) return
+        if (screen === "library") openLibraryMenu(libraryGrid.currentIndex)
+        else if (screen === "menu" || screen === "libraryMenu") back()
+        else if (inPet || screen === "loading" || (deviceMenu && deviceActive)) go("menu")
+        else go("libraryMenu")
     }
     function back() {
         if (capture >= 0) { capture = -1; return }
@@ -181,19 +310,20 @@ FocusScope {
         if (screen === "files" && directory !== app.parentPath(directory)) {
             directory = app.parentPath(directory)
             list.currentIndex = 0
-        } else if (screen === "files") go(purpose === "connection" ? "classicTama" :
+        } else if (screen === "files") go(purpose === "pix" ? "new" : purpose === "connection" ? "classicTama" :
                                            purpose === "rom" ? "colorTama" : isArchiveCategory(purpose) ? purpose : "deviceSettings")
         else if (screen === "globalFaceplates") go("settings")
-        else if (screen === "deviceFaceplates") go("deviceSettings")
+        else if (screen === "deviceFaceplates") go(pixActive ? "pixSettings" : "deviceSettings")
         else if (screen === "digimonLanguage") go("files")
         else if (screen === "colorTama" || isArchiveCategory(screen)) go("new")
         else if (screen === "libraryMenu") go("library")
+        else if (screen === "hardwareReset") go(pixActive ? "pixSettings" : "deviceSettings")
         else if (screen === "confirm" || screen === "settings" || screen === "new") go("libraryMenu")
         else if (screen === "backgroundWarning") go("settings")
         else if (screen === "edit") go(editPurpose === "rename" ? "deviceSettings" : "files")
         else if (screen === "models") go("files")
-        else if (screen === "ageSpeed") go("deviceSettings")
-        else if (screen === "bindings" || screen === "about") go("settings")
+        else if (screen === "ageSpeed") go(pixActive ? "pixSettings" : "deviceSettings")
+        else if (screen === "bindings" || screen === "about" || screen === "softKeys" || screen === "keyTest") go("settings")
         else if (screen === "backdrops" || screen === "backdropStrength" || screen === "lcdColors") go("deviceSettings")
         else if (screen === "library") {
             if (deviceActive || digimonCatchingUp) go("menu")
@@ -234,16 +364,24 @@ FocusScope {
     function toggle(key) { app.deviceOption(key, !app.options[key]) }
     function flag(key) { return app.options[key] ? qsTr("On") : qsTr("Off") }
     function move(delta) {
-        if (list.count > 0)
+        if (screen === "about") {
+            var pane = menus.item.info
+            pane.contentY = Math.max(0, Math.min(pane.contentHeight - pane.height, pane.contentY + delta * pane.height / 2))
+        } else if (list.count > 0) {
             list.currentIndex = (list.currentIndex + delta + list.count) % list.count
+            list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+        }
     }
     function select() {
         var index = libraryGridMode ? libraryGrid.currentIndex : list.currentIndex
-        if (index >= 0 && index < rows.length)
+        if (index >= 0 && index < rows.length) {
+            if (libraryGridMode) libraryIndex = index
             rows[index].run()
+        }
     }
 
     function sendButtons() {
+        if (catchingUp) return
         if (screen === "digimonPlay") digimon.buttons(keyboard | touch | (angelTap ? 8 : 0))
         else app.setButtons(keyboard | touch)
     }
@@ -256,23 +394,54 @@ FocusScope {
     }
 
     Keys.onPressed: {
+        if (nativeMenus && (event.key === Qt.Key_F1 || event.key === Qt.Key_F2)) {
+            event.accepted = false
+            return
+        }
+        if (screen === "softKeys") {
+            event.accepted = true
+            if (event.isAutoRepeat) return
+            if (pendingLeft === 0) {
+                pendingLeft = event.key
+                softKeyRetry = false
+            } else if (app.bindSoftKeys(pendingLeft, event.key)) {
+                go("settings")
+            } else {
+                pendingLeft = 0
+                softKeyRetry = true
+            }
+            return
+        }
         var action = bindings.indexOf(event.key)
         var confirm = event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Select
-        if (screen === "edit" && event.key !== Qt.Key_Escape && event.key !== Qt.Key_Back) return
+        var left = action === 7 || (action < 0 && (event.key === Qt.Key_Back ||
+                    event.key === Qt.Key_Context1 || (quitToHome && screen !== "edit" &&
+                    (event.key === Qt.Key_Escape || event.key === Qt.Key_Backspace))))
+        var right = action === 8 || (action < 0 && (event.key === Qt.Key_Menu ||
+                    event.key === Qt.Key_Context2 || event.key === Qt.Key_Context4))
+        if (screen === "edit" && event.key !== Qt.Key_Escape && !left && !right) return
         if (capture >= 0) {
             if (!event.isAutoRepeat) {
-                if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) capture = -1
+                if (capture < 7 && (event.key === Qt.Key_Escape || event.key === Qt.Key_Back)) capture = -1
                 else { app.keyBinding(capture, event.key); capture = -1 }
             }
             event.accepted = true
-        } else if (action === 6 && (screen === "play" ||
+        } else if (left || right) {
+            if (!event.isAutoRepeat) {
+                if (left) leftKey()
+                else rightKey()
+            }
+            event.accepted = true
+        } else if (inPet && catchingUp && ((action >= 0 && action < 3) || action === 6)) {
+            event.accepted = true
+        } else if (action === 6 && (screen === "play" || screen === "pix" ||
                                    (screen === "digimonPlay" && digimon.canSetAgeSpeed))) {
             if (!event.isAutoRepeat) view.setAgeBoost(true)
             event.accepted = true
         } else if ((screen === "play" || screen === "digimonPlay") && action >= 0 && action < 3) {
             if (!event.isAutoRepeat) keyboard |= (1 << action)
             event.accepted = true
-        } else if (action === 3 || event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
+        } else if (action === 3 || event.key === Qt.Key_Escape) {
             if (!event.isAutoRepeat) back()
             event.accepted = true
         } else if ((screen === "play" || screen === "digimonPlay") &&
@@ -286,10 +455,14 @@ FocusScope {
         } else if (libraryGridMode && (event.key === Qt.Key_Up || event.key === Qt.Key_Down ||
                    event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
             if (libraryGrid.count > 0) {
-                var delta = event.key === Qt.Key_Up ? -3 : event.key === Qt.Key_Down ? 3 :
-                            event.key === Qt.Key_Left ? -1 : 1
-                libraryGrid.currentIndex = Math.max(0, Math.min(libraryGrid.count - 1,
-                                                               libraryGrid.currentIndex + delta))
+                var cell = libraryGrid.currentIndex
+                var columns = libraryGrid.columnsPerRow
+                if (event.key === Qt.Key_Up && cell >= columns) cell -= columns
+                if (event.key === Qt.Key_Down && (Math.floor(cell / columns) + 1) * columns < libraryGrid.count)
+                    cell = Math.min(cell + columns, libraryGrid.count - 1)
+                if (event.key === Qt.Key_Left && cell % columns > 0) --cell
+                if (event.key === Qt.Key_Right && cell % columns < columns - 1 && cell + 1 < libraryGrid.count) ++cell
+                libraryGrid.currentIndex = cell
                 libraryGrid.positionViewAtIndex(libraryGrid.currentIndex, GridView.Contain)
             }
             event.accepted = true
@@ -352,12 +525,14 @@ FocusScope {
         }
         onChanged: {
             digimon.setAudioSmoothing(app.options.audioSmoothing)
+            if (view.pixActive) pix.setKeepDisplayOn(!!app.options.keepDisplayOn)
+            if (view.pixActive) pix.setSpeed(view.ageBoostHeld ? 30 : Number(app.options.fastForward))
             if (digimon.running && app.lastPet === "digimon/" + digimon.modelId) {
                 digimon.setVolume(app.options.mute ? 0 : app.options.volume)
                 digimon.setLcdShadow(app.options.lcdShadow)
                 digimon.setLcdColor(app.options.lcdColor)
                 digimon.setKeepDisplayOn(app.options.keepDisplayOn)
-                digimon.setAgeSpeed(view.ageBoostHeld ? 30 : Number(app.options.ageSpeed))
+                digimon.setAgeSpeed(view.ageBoostHeld ? 30 : Number(app.options.fastForward))
             }
             if (app.notice !== view.statusText) {
                 view.statusText = app.notice
@@ -377,7 +552,7 @@ FocusScope {
         visible: view.screen === "play" || digimonPlaying
         readonly property bool controls: app.options.touch
         readonly property real availableHeight: height - (controls ? buttons.height : 0)
-        readonly property real usableHeight: Math.max(0, availableHeight - 2 * Math.max(menuButton.height, caption.height))
+        readonly property real usableHeight: Math.max(0, availableHeight - 2 * Math.max(controls ? 0 : Style.softKeyHeight, caption.height))
         readonly property bool pixelPerfect: app.options.mode === 0
         readonly property bool faceplateMode: app.options.mode === 2
         readonly property real frameWidthLimit: Math.max(0, Math.min(width - 16, usableHeight * 2042 / 1926))
@@ -402,14 +577,6 @@ FocusScope {
                 smooth: true
                 mipmap: true
 
-                Loader {
-                    anchors.fill: parent
-                    active: (view.quitToHome || Qt.platform.os === "android") && play.visible &&
-                            faceplate.framed && app.options.faceplateHolographic &&
-                            Qt.application.state === Qt.ApplicationActive
-                    source: "FaceplateHologram.qml"
-                    onLoaded: item.artwork = faceplate
-                }
             }
         }
         Rectangle {
@@ -456,183 +623,76 @@ FocusScope {
         }
         MouseArea {
             anchors.fill: lcd
-            enabled: play.digimonPlaying && digimon.modelId === "tamaang"
+            enabled: !view.catchingUp && play.digimonPlaying && digimon.modelId === "tamaang"
             Accessible.name: qsTr("Tap Sensor")
             onPressedChanged: { view.angelTap = pressed; view.sendButtons() }
         }
+        CatchUpOverlay {
+            anchors.fill: lcd
+            visible: play.visible && view.catchingUp
+            percent: view.progressPercent
+            speedFactor: view.pixActive ? pix.catchUpSpeed : 0
+        }
         Text {
             id: caption
+            objectName: "deviceTitle"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
             anchors.horizontalCenter: parent.horizontalCenter
             z: 2
             y: (lcd.fitInsideFrame ? faceplate.y : lcd.y) - height
             height: visible ? implicitHeight + 8 : 0
-            visible: app.options.label || (play.digimonPlaying ? digimon.paused : app.paused || app.backlog > 0)
-            text: play.digimonPlaying ? (digimon.catchUpSeconds > 0 ?
-                  qsTr("Catching up · %1 s").arg(digimon.catchUpSeconds) : digimon.paused ? qsTr("Paused") : digimon.title) : app.paused ? qsTr("Paused") :
-                  app.backlog > 0 ? qsTr("Catching up · %1 s").arg(app.backlog) : app.model
-            font.pixelSize: 14
-            color: "#aebdb9"
+            visible: app.options.label || (play.digimonPlaying ? digimon.paused : app.paused)
+            text: play.digimonPlaying ? (digimon.paused ? qsTr("Paused") : digimon.title) :
+                                        app.paused ? qsTr("Paused") : app.model
+            font.pixelSize: Style.headerSize
+            color: "white"
         }
-        Item {
+        PetButtons {
             id: buttons
             z: 2
             visible: play.controls
+            enabled: !view.catchingUp
             y: faceplate.framed
                 ? Math.min(play.height - height,
                            Math.max(lcd.y + lcd.height + 4, faceplate.y + faceplate.height - height * 0.72))
                 : play.height - height
             anchors.horizontalCenter: parent.horizontalCenter
-            readonly property real diameter: Math.min(53, play.width * 0.145)
-            readonly property real pitch: diameter * 1.55
-            readonly property real arc: diameter * 0.24
-            width: 2 * pitch + diameter + 12
-            height: diameter + arc + 18
-            Repeater {
-                model: [qsTr("Button A"), qsTr("Button B"), qsTr("Button C")]
-                Item {
-                    width: buttons.diameter + 12
-                    height: width
-                    x: index * buttons.pitch
-                    y: index === 1 ? buttons.arc : 0
-                    readonly property bool down: (view.touch & (1 << index)) !== 0
-                    Accessible.role: Accessible.Button
-                    Accessible.name: modelData
-                    Rectangle {
-                        width: buttons.diameter
-                        height: width
-                        radius: width / 2
-                        anchors.centerIn: parent
-                        anchors.verticalCenterOffset: 2
-                        color: "#0b1110"
-                    }
-                    Rectangle {
-                        width: buttons.diameter - 3
-                        height: width
-                        radius: width / 2
-                        anchors.centerIn: parent
-                        anchors.verticalCenterOffset: down ? 2 : 0
-                        border.color: down ? "#273934" : "#596b63"
-                        gradient: Gradient {
-                            GradientStop { position: 0.0; color: down ? "#485b53" : "#657b70" }
-                            GradientStop { position: 0.45; color: down ? "#3d4d47" : "#50645b" }
-                            GradientStop { position: 1.0; color: down ? "#273630" : "#3c4d45" }
-                        }
-                    }
-                    MultiPointTouchArea {
-                        anchors.fill: parent
-                        minimumTouchPoints: 1
-                        maximumTouchPoints: 1
-                        mouseEnabled: true
-                        onPressed: view.touch |= (1 << index)
-                        onReleased: view.touch &= ~(1 << index)
-                        onCanceled: view.touch &= ~(1 << index)
-                    }
-                }
-            }
-        }
-        TapMenu {
-            id: menuButton
-            z: 2
-            anchors.top: parent.top
-            anchors.right: parent.right
-            hamburger: true
-            label: qsTr("Menu")
-            onClicked: view.go("menu")
+            availableWidth: play.width
+            onLevelMaskChanged: view.touch = levelMask
         }
     }
 
-    Item {
+    // Keep platform controls outside the game viewport. Only one surface exists.
+    Loader {
+        id: menus
         anchors.fill: parent
-        visible: view.screen !== "play" && view.screen !== "digimonPlay"
-        Text {
-            id: title
-            anchors.left: parent.left
-            anchors.leftMargin: 14
-            anchors.right: backButton.left
-            anchors.verticalCenter: backButton.verticalCenter
-            text: view.capture >= 0 ? qsTr("Press a key") : ({
-                menu: qsTr("Menu"), library: qsTr("V-Pet Library"), libraryMenu: qsTr("Library Menu"),
+        z: 21
+        property var controllerView: view
+        source: view.nativeMenus ? "SilicaMenus.qml" : "DesktopMenus.qml"
+    }
+    property bool nativeMenus: false
+    readonly property var list: menus.item ? menus.item.entries : null
+    readonly property var libraryGrid: menus.item ? menus.item.tiles : null
+    readonly property var field: menus.item ? menus.item.editor : null
+    readonly property string menuTitle: view.capture === 7 ? qsTr("Press the left key") :
+            view.capture === 8 ? qsTr("Press the right key") : view.capture >= 0 ? qsTr("Press a key") : ({
+                keyTest: qsTr("Key Test"), softKeys: qsTr("Set Up Softkeys"), menu: qsTr("Menu"), library: qsTr("V-Pet Library"), libraryMenu: qsTr("Library Menu"),
                 classicTama: qsTr("Classic Tama"), colorTama: qsTr("Color Tama"), classicDigi: qsTr("Classic Digi"), colorDigi: qsTr("Color Digi"),
                 new: qsTr("New V-Pet"), digimonLanguage: qsTr("Digimon V1 Language"), loading: qsTr("Opening V-Pet"), lcdColors: qsTr("LCD Color"),
+                hardwareReset: qsTr("Press the reset button?"),
                 confirm: view.libraryTarget ? (view.confirmation === "erase" ?
                          qsTr("Erase %1 and its save data?").arg(view.libraryTarget.name) :
                          qsTr("Reset %1?").arg(view.libraryTarget.name)) : view.confirmation === "erase" ? qsTr("Erase this device and its save data?") :
                          qsTr("Reset this device's save data?"), files: view.directory,
-                models: qsTr("Firmware Model"), settings: qsTr("App Settings"), globalFaceplates: qsTr("Faceplate"), deviceFaceplates: qsTr("Faceplate"), deviceSettings: qsTr("Device Settings"),
-                ageSpeed: qsTr("Age Speed"), backgroundWarning: qsTr("Background Emulation"), bindings: qsTr("Key Bindings"), backdrops: view.backdropTitle, backdropStrength: qsTr("Background Intensity"),
+                models: qsTr("Firmware Model"), settings: qsTr("App Settings"), globalFaceplates: qsTr("Faceplate"), deviceFaceplates: qsTr("Faceplate"), deviceSettings: qsTr("Device Settings"), pixSettings: qsTr("Device Settings"),
+                ageSpeed: qsTr("Fast Forward"), backgroundWarning: qsTr("Background Emulation"), bindings: qsTr("Key Bindings"), backdrops: view.backdropTitle, backdropStrength: qsTr("Background Intensity"),
                 edit: view.editPurpose === "rename" ?
-                    qsTr("Rename Device") : qsTr("Export Filename"), about: qsTr("About PocketTama")
+                    qsTr("Rename Device") : qsTr("Export Filename"), about: qsTr("About TamaEmu")
             })[view.screen] || ""
-            color: "#d9e9df"
-            font.pixelSize: 18
-            elide: Text.ElideLeft
-        }
-        TapMenu {
-            id: backButton
-            anchors.top: parent.top
-            anchors.right: parent.right
-            visible: view.screen !== "loading" || view.digimonCatchingUp
-            hamburger: view.screen === "loading" || view.screen === "library"
-            label: view.screen === "library" ? qsTr("Library Menu") : hamburger ? qsTr("Menu") : "‹"
-            onClicked: {
-                if (view.screen === "library")
-                    view.openLibraryMenu(libraryGrid.currentIndex)
-                else view.back()
-            }
-        }
-        Text {
-            id: backgroundWarning
-            anchors.top: backButton.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: 14
-            visible: view.screen === "backgroundWarning"
-            text: qsTr("Background emulation may use more battery and cause this device to warm up. Enable it at your own risk.")
-            wrapMode: Text.WordWrap
-            color: "#d9e9df"
-            font.pixelSize: 16
-        }
-        TextInput {
-            id: field
-            visible: view.screen === "edit"
-            anchors.top: backButton.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: 14
-            font.pixelSize: 18
-            color: "#ffffff"
-            selectionColor: "#507963"
-            selectByMouse: true
-            maximumLength: 100
-            clip: true
-            onAccepted: view.submit()
-        }
-        TapMenu {
-            visible: field.visible
-            anchors.top: field.bottom
-            anchors.right: parent.right
-            label: "✓"
-            onClicked: view.submit()
-        }
-        Flickable {
-            id: aboutPane
-            visible: view.screen === "about"
-            anchors.top: backButton.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 14
-            contentHeight: aboutText.height
-            clip: true
-            Text {
-                id: aboutText
-                width: aboutPane.width
-                wrapMode: Text.WordWrap
-                color: "#d9e9df"
-                linkColor: "#9bd5bb"
-                font.pixelSize: 16
-                textFormat: Text.RichText
-                text: qsTr("<h3>PocketTama</h3>"
+    readonly property string warningText: qsTr("Background emulation may use more battery and cause this device to warm up. Enable it at your own risk.")
+    readonly property string aboutHtml: qsTr("<h3>PocketTama</h3>"
                       + "<p>A native Sailfish OS app for the Commodore Callback, by <b>Ready500</b>. "
                       + "TamaEmu runs locally using firmware you supply.</p>"
                       + "<h4>Emulation</h4>"
@@ -665,151 +725,24 @@ FocusScope {
                       + "<p>PocketTama is licensed under GNU GPL-3.0-or-later. "
                       + "See THIRD_PARTY_NOTICES.md for individual components and licenses. "
                       + "Independent project, unaffiliated with Bandai, Commodore or Jolla.</p>")
-                onLinkActivated: Qt.openUrlExternally(link)
-            }
-        }
-        GridView {
-            id: libraryGrid
-            objectName: "vPetLibraryGrid"
-            visible: view.libraryGridMode
-            anchors.top: backButton.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 10
-            clip: true
-            cellWidth: Math.floor(width / 3)
-            cellHeight: height / 3
-            model: visible ? view.rows : []
-            onCountChanged: if (currentIndex < 0 && count) currentIndex = 0
-            delegate: Item {
-                id: petTile
-                width: libraryGrid.cellWidth
-                height: libraryGrid.cellHeight
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 3
-                    radius: 5
-                    color: petTile.GridView.isCurrentItem ? "#2b453c" : "#161e20"
-                    border.color: petTile.GridView.isCurrentItem ? "#9bd5bb" : "#34453e"
-                    Column {
-                        anchors.centerIn: parent
-                        width: parent.width - 8
-                        spacing: 5
-                        Item {
-                            id: lcdPreview
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: Math.min(parent.width, Math.max(0, petTile.height - petName.height - 19))
-                            height: width
-                            Rectangle {
-                                anchors.centerIn: screenshot
-                                width: screenshot.paintedWidth
-                                height: screenshot.paintedHeight
-                                visible: screenshot.status === Image.Ready
-                                color: "#b9c3aa"
-                            }
-                            Image {
-                                id: screenshot
-                                anchors.fill: parent
-                                source: modelData.preview
-                                smooth: false
-                                cache: false
-                                fillMode: Image.PreserveAspectFit
-                            }
-                            Text {
-                                anchors.centerIn: parent
-                                visible: screenshot.status !== Image.Ready
-                                text: "◇"
-                                color: "#9eb5aa"
-                                font.pixelSize: 24
-                            }
-                        }
-                        Text {
-                            id: petName
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            elide: Text.ElideRight
-                            color: "#edf6f1"
-                            text: modelData.name
-                            font.pixelSize: 14
-                        }
-                    }
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: { libraryGrid.currentIndex = index; view.select() }
-                    onPressAndHold: view.openLibraryMenu(index)
-                }
-            }
-        }
-        Text {
-            visible: view.screen === "library" && view.rows.length === 0
-            anchors.centerIn: libraryGrid
-            text: qsTr("No V-Pets yet")
-            color: "#d9e9df"
-            font.pixelSize: 16
-        }
-        ListView {
-            id: list
-            anchors.top: backgroundWarning.visible ? backgroundWarning.bottom : backButton.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            clip: true
-            visible: view.screen !== "edit" && view.screen !== "about" && !view.libraryGridMode
 
-            model: view.rows
-            onCountChanged: if (currentIndex < 0 && count) currentIndex = 0
-            delegate: Rectangle {
-                width: list.width
-                height: 44
-                color: ListView.isCurrentItem ? "#2b453c" : "#101316"
-                Image {
-                    id: thumbnail
-                    anchors.left: parent.left
-                    anchors.leftMargin: 14
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: visible ? 34 : 0
-                    height: 34
-                    visible: source.toString() !== ""
-                    source: modelData.preview
-                    fillMode: Image.PreserveAspectFit
-                }
-                Text {
-                    id: detail
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: modelData.detail
-                    color: "#9eb5aa"
-                    font.pixelSize: 14
-                }
-                Text {
-                    anchors.left: thumbnail.right
-                    anchors.leftMargin: thumbnail.visible ? 10 : 0
-                    anchors.right: detail.left
-                    anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: modelData.name
-                    elide: Text.ElideRight
-                    color: "#edf6f1"
-                    font.pixelSize: 16
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: { list.currentIndex = index; view.select() }
-                }
-            }
-        }
+    function chooseBackdropOption(key, value) {
+        return function() { app.deviceOption(key, value); go("deviceSettings") }
     }
-
     function menuRows() {
         var rows = []
         if (screen === "menu") {
             if (deviceActive || digimonCatchingUp)
-                rows.push(row(qsTr("Resume"), resumeDevice, digimon.running || digimonCatchingUp ? digimon.title : app.model))
+                rows.push(row(qsTr("Resume"), resumeDevice, pixActive ? pix.model : digimon.running || digimonCatchingUp ? digimon.title : app.model))
             rows.push(row(qsTr("V-Pet Library"), function() { go("library") }))
-            if (deviceActive) {
+            if (pixActive) {
+                rows.push(row(qsTr("Device Settings"), function() { go("pixSettings") }))
+                rows.push(row(qsTr("Save"), function() { pix.save() }))
+                rows.push(row(pix.paused ? qsTr("Unpause Device") : qsTr("Pause Device"), function() {
+                    pix.togglePause()
+                    resumeDevice()
+                }))
+            } else if (deviceActive) {
                 rows.push(row(qsTr("Device Settings"), function() { go("deviceSettings") }))
                 rows.push(row(qsTr("Save"), function() {
                     if (!digimon.running) app.save()
@@ -827,6 +760,9 @@ FocusScope {
             rows.push(row(qsTr("Color Tama"), function() { go("colorTama") }))
             rows.push(row(qsTr("Classic Digi"), function() { go("classicDigi") }))
             rows.push(row(qsTr("Color Digi"), function() { go("colorDigi") }))
+            if (pixAvailable)
+                rows.push(row(qsTr("Tamagotchi Pix"), function() { browse("pix") },
+                              qsTr("Wave 2 / Party")))
         } else if (screen === "colorTama") {
             app.models.forEach(function(m) {
                 rows.push(row(m.name, function() { selectedModel = m; browse("rom") }))
@@ -850,8 +786,13 @@ FocusScope {
             }
         } else if (screen === "loading") {
             rows.push(row(view.digimonCatchingUp ?
-                          qsTr("Catching up · %1 s").arg(digimon.catchUpSeconds) : qsTr("Starting"), function() {}))
+                          qsTr("Catching up · %1%").arg(view.progressPercent) : qsTr("Starting"), function() {}))
         } else if (screen === "library") {
+            if (pixAvailable) pix.profiles.forEach(function(p) {
+                rows.push(row(p.name, function() { openPix(p.path) },
+                              pixActive && pix.libraryKey === p.key ? qsTr("Active") : qsTr("Tamagotchi"),
+                              p.image.toString(), p.key))
+            })
             app.profiles.forEach(function(p) {
                 rows.push(row(p.name, function() { openTama(p.id) },
                               app.loaded && app.currentId === p.id ? qsTr("Active") : p.device,
@@ -871,7 +812,7 @@ FocusScope {
         } else if (screen === "libraryMenu") {
             rows.push(row(qsTr("New V-Pet"), function() { go("new") }))
             if (libraryTarget) {
-                rows.push(row(qsTr("Reset Device"), function() { confirmation = "reset"; go("confirm") }, libraryTarget.name))
+                rows.push(row(qsTr("Delete Save Data"), function() { confirmation = "reset"; go("confirm") }, libraryTarget.name))
                 rows.push(row(qsTr("Erase Device"), function() { confirmation = "erase"; go("confirm") }, libraryTarget.name))
             }
             rows.push(row(qsTr("App Settings"), function() { go("settings") }))
@@ -879,6 +820,16 @@ FocusScope {
                 if (quitToHome && deviceActive) resumeDevice()
                 quitRequested()
             }, quitToHome ? qsTr("Return to Home") : ""))
+        } else if (screen === "hardwareReset" && deviceActive) {
+            rows.push(row(qsTr("Cancel"), function() { back() }))
+            rows.push(row(qsTr("Hardware Reset"), function() {
+                if (catchingUp) return
+                var device = pixActive ? pix : digimon.running ? digimon : app
+                if (device.paused) device.togglePause()
+                device.hardwareReset()
+                resumeDevice()
+            }, digimon.running && digimon.modelId !== "connectionv3" ?
+                qsTr("Clears RAM. Backup kept.") : qsTr("Keeps saved data")))
         } else if (screen === "confirm") {
             rows.push(row(qsTr("Cancel"), function() { back() }))
             rows.push(row(confirmation === "erase" ? qsTr("Erase Permanently") : qsTr("Reset"),
@@ -891,9 +842,11 @@ FocusScope {
                 rows.push(row(qsTr("Save Here"), function() { edit("export", "TamaEmu") }))
             app.files(directory).forEach(function(f) {
                 if ((!exporting() || f.directory) && (!isArchiveCategory(purpose) || f.directory || /\.zip$/i.test(f.name))
+                        && (purpose !== "pix" || f.directory || /\.(zip|bin|u5)$/i.test(f.name))
                         && (purpose !== "connection" || f.directory || /\.bin$/i.test(f.name))) {
                     rows.push(row(f.name, function() {
                         if (f.directory) { directory = f.path; list.currentIndex = 0 }
+                        else if (purpose === "pix") openPix(f.path)
                         else if (purpose === "import") { app.importSave(f.path); go("deviceSettings") }
                         else if (purpose === "dlc") { app.installDlc(f.path); go("deviceSettings") }
                         else if (isArchiveCategory(purpose)) {
@@ -919,10 +872,13 @@ FocusScope {
                               m.id && m.id === detected ? qsTr("Detected") : ""))
             })
         } else if (screen === "backgroundWarning") {
-            rows.push(row(qsTr("Enable Background Emulation"), function() {
-                app.option("background", true)
-                go("settings")
-            }))
+            ;["Off", "Smart", "Forced"].forEach(function(label, index) {
+                rows.push(row(label, function() {
+                    app.option("forcedBackground", index === 2)
+                    app.option("background", index !== 0)
+                    go("settings")
+                }))
+            })
             rows.push(row(qsTr("Cancel"), function() { go("settings") }))
         } else if (screen === "globalFaceplates" || screen === "deviceFaceplates") {
             var globalSelection = screen === "globalFaceplates"
@@ -930,7 +886,7 @@ FocusScope {
             var setFaceplate = function(name) {
                 if (globalSelection) app.option("faceplate", name)
                 else app.deviceOption("faceplate", name)
-                go(globalSelection ? "settings" : "deviceSettings")
+                go(globalSelection ? "settings" : pixActive ? "pixSettings" : "deviceSettings")
             }
             if (!globalSelection)
                 rows.push(row(qsTr("Use App Setting"), function() { setFaceplate("") },
@@ -942,25 +898,56 @@ FocusScope {
                               chosen === name ? qsTr("Selected") : "", faceplateImage(name)))
             })
         } else if (screen === "settings") {
+            if (nativeMenus) rows.push(row(qsTr("Key Test"), function() { go("keyTest") }))
+            if (nativeMenus) rows.push(row(qsTr("Set Up Softkeys"), function() { go("softKeys") }))
             if (app.options.localArtwork) rows.push(row(qsTr("Faceplate"), function() { go("globalFaceplates") },
                           faceplateLabel(app.options.globalFaceplate)))
-            if (app.options.localArtwork) rows.push(row(qsTr("Holographic Faceplates"), function() {
-                app.option("faceplateHolographic", !app.options.faceplateHolographic)
-            }, flag("faceplateHolographic")))
             if (quitToHome)
                 rows.push(row(qsTr("Keep Screen On"), function() {
                     app.option("keepScreenOn", !app.options.keepScreenOn)
                 }, flag("keepScreenOn")))
             rows.push(row(qsTr("Run in Background"), function() {
-                if (app.options.background) app.option("background", false)
-                else go("backgroundWarning")
-            }, app.options.background ? qsTr("Selected V-Pet") : qsTr("Off")))
+                go("backgroundWarning")
+            }, app.options.background ? (app.options.forcedBackground ? "Forced" : "Smart") : qsTr("Off")))
             rows.push(row(qsTr("Change Key Bindings"), function() { go("bindings") }))
             rows.push(row(qsTr("Audio Smoothing"),
                           function() { app.option("audioSmoothing", !app.options.audioSmoothing) }, flag("audioSmoothing")))
             rows.push(row(qsTr("Log Key Codes"),
                           function() { app.option("debug", !app.options.debug) }, flag("debug")))
-            rows.push(row(qsTr("About PocketTama"), function() { go("about") }))
+            rows.push(row(qsTr("About TamaEmu"), function() { go("about") }))
+        } else if (screen === "pixSettings" && pixActive) {
+            rows.push(row(qsTr("Timing Monitor"), function() { pix.timingEnabled = !pix.timingEnabled },
+                          pix.timingEnabled ? qsTr("On") : qsTr("Off")))
+            rows.push(row(qsTr("Clock Mode"), function() { pix.clockMode = (pix.clockMode + 1) % 3 },
+                          [qsTr("Real Time"), qsTr("Application Time"), qsTr("Freeze")][pix.clockMode]))
+            if (pix.clockMode === 0)
+                rows.push(row(qsTr("Sync Device Clock"), function() { app.option("pixSync", !app.options.pixSync) }, flag("pixSync")))
+            rows.push(row(qsTr("Speed Fix"), function() { app.option("speedFix", !app.options.speedFix) }, flag("speedFix")))
+            if (nativeMenus)
+                rows.push(row(qsTr("Care Notifications"), function() { toggle("notify") }, flag("notify")))
+            if (nativeMenus && pix.cameras.length) {
+                rows.push(row(qsTr("Camera"), function() {
+                    pix.selectCamera((pix.cameraIndex + 1) % pix.cameras.length)
+                }, pix.cameraIndex < 0 ? qsTr("Off") : pix.cameras[pix.cameraIndex]))
+            }
+            rows.push(row(qsTr("Mirror selfie camera"), function() {
+                app.option("mirrorSelfieCamera", !app.options.mirrorSelfieCamera)
+            }, flag("mirrorSelfieCamera")))
+            if (nativeMenus) rows.push(row(qsTr("Camera status"), function() { resumeDevice() }, pix.cameraStatus))
+            rows.push(row(qsTr("Fast Forward"), function() { go("ageSpeed") }, speedLabel(app.options.fastForward)))
+            rows.push(row(qsTr("Keep LCD On"), function() { toggle("keepDisplayOn") }, flag("keepDisplayOn")))
+            if (app.options.localArtwork)
+                rows.push(row(qsTr("Faceplate"), function() { go("deviceFaceplates") },
+                              faceplateLabel(effectiveFaceplate)))
+            rows.push(row(qsTr("Display"), switchMode, [qsTr("Pixel Perfect"), qsTr("Maximum Display"), qsTr("Faceplate Mode")][app.options.mode]))
+            rows.push(row(qsTr("On-screen Buttons"), function() { toggle("touch") }, flag("touch")))
+            rows.push(row(qsTr("Show Model Name"), function() { toggle("label") }, flag("label")))
+            rows.push(row(qsTr("Mute"), function() { toggle("mute") }, flag("mute")))
+            rows.push(row(qsTr("Volume"), function() {
+                var volume = Number(app.options.volume)
+                app.deviceOption("volume", volume >= 100 ? 0 : Math.min(100, volume + 10))
+            }, app.options.volume + " %"))
+            if (!catchingUp) rows.push(row(qsTr("Hardware Reset"), function() { go("hardwareReset") }))
         } else if (screen === "deviceSettings" && deviceActive) {
             if (tamagotchiDisplay && app.options.localArtwork)
                 rows.push(row(qsTr("Faceplate"), function() { go("deviceFaceplates") },
@@ -982,29 +969,29 @@ FocusScope {
                               var volume = Number(app.options.volume)
                               app.deviceOption("volume", volume >= 100 ? 0 : Math.min(100, volume + 10))
                           }, app.options.volume + " %"))
-            if (digimon.running) rows.push(row(qsTr("Test Sound"), function() { digimon.testSound() }))
             if (monochromeDisplay)
                 rows.push(row(qsTr("LCD Color"), function() { go("lcdColors") },
                               lcdColors[app.options.lcdColor] || lcdColors[0]))
             if (digimon.running ? digimon.canKeepDisplayOn : app.canKeepDisplayOn)
                 rows.push(row(qsTr("Keep LCD On"), function() { toggle("keepDisplayOn") }, flag("keepDisplayOn")))
             if (app.loaded || (digimon.running && digimon.canSetAgeSpeed))
-                rows.push(row(qsTr("Age Speed"), function() { go("ageSpeed") }, app.options.ageSpeed + "×"))
+                rows.push(row(qsTr("Fast Forward"), function() { go("ageSpeed") }, speedLabel(app.options.fastForward)))
             if (app.loaded) {
                 rows.push(row(qsTr("Autosave"), function() { toggle("autosave") }, flag("autosave")))
                 rows.push(row(qsTr("Care Notifications"), function() { toggle("notify") }, flag("notify")))
-                var profile = app.profiles.find(function(p) { return p.id === app.currentId })
+                var profile = app.profiles.filter(function(p) { return p.id === app.currentId })[0]
                 if (profile) rows.push(row(qsTr("Rename"), function() { edit("rename", profile.name) }))
                 rows.push(row(qsTr("Import Save"), function() { browse("import") }))
                 rows.push(row(qsTr("Export Save"), function() { browse("export") }))
                 rows.push(row(qsTr("Install DLC"), function() { browse("dlc") }))
             }
-        } else if (screen === "ageSpeed" && (app.loaded || (digimon.running && digimon.canSetAgeSpeed))) {
+            if (!catchingUp) rows.push(row(qsTr("Hardware Reset"), function() { go("hardwareReset") }))
+        } else if (screen === "ageSpeed" && (pixActive || app.loaded || (digimon.running && digimon.canSetAgeSpeed))) {
             ageSpeeds.forEach(function(speed) {
-                rows.push(row(speed + "×", function() {
-                    app.deviceOption("ageSpeed", speed)
-                    go("deviceSettings")
-                }, Number(app.options.ageSpeed) === speed ? qsTr("Selected") : ""))
+                rows.push(row(speedLabel(speed), function() {
+                    app.deviceOption("fastForward", speed)
+                    go(pixActive ? "pixSettings" : "deviceSettings")
+                }, Number(app.options.fastForward) === speed ? qsTr("Selected") : ""))
             })
         } else if (screen === "lcdColors" && monochromeDisplay) {
             lcdColors.forEach(function(name, index) {
@@ -1012,15 +999,13 @@ FocusScope {
                               Number(app.options.lcdColor) === index ? qsTr("Selected") : ""))
             })
         } else if (screen === "backdropStrength" && monochromeDisplay) {
-            for (let strength = 100; strength >= 0; strength -= 10) {
-                rows.push(row(strength + "%", function() {
-                    app.deviceOption("backdropIntensity", strength)
-                    go("deviceSettings")
-                }, backdropIntensity === strength ? qsTr("Selected") : ""))
+            for (var strength = 100; strength >= 0; strength -= 10) {
+                rows.push(row(strength + "%", chooseBackdropOption("backdropIntensity", strength),
+                              backdropIntensity === strength ? qsTr("Selected") : ""))
             }
         } else if (screen === "backdrops") {
-            for (let i = 0; i < backdropCount; ++i) {
-                rows.push(row(backdropName(i), function() { app.deviceOption(backdropKey, i); go("deviceSettings") },
+            for (var i = 0; i < backdropCount; ++i) {
+                rows.push(row(backdropName(i), chooseBackdropOption(backdropKey, i),
                               backdrop === i ? qsTr("Selected") : "", backdropImage(i)))
             }
         } else if (screen === "bindings") {
@@ -1036,6 +1021,8 @@ FocusScope {
     Rectangle {
         anchors.bottom: parent.bottom
         width: parent.width
+        anchors.bottomMargin: Style.softKeyHeight
+        z: 22
         height: notice.implicitHeight + 18
         color: "#303d37"
         visible: view.statusText !== ""
@@ -1045,7 +1032,7 @@ FocusScope {
             width: parent.width - 24
             wrapMode: Text.WordWrap
             color: "#ffffff"
-            font.pixelSize: 14
+            font.pixelSize: Style.bodySize
             text: view.statusText
         }
     }

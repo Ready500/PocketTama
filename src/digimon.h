@@ -18,7 +18,7 @@ class Digimon : public QObject
     Q_OBJECT
     Q_PROPERTY(QVariantList models READ models CONSTANT)
     Q_PROPERTY(QVariantList classicTamaModels READ classicTamaModels CONSTANT)
-    Q_PROPERTY(bool canSetAgeSpeed READ usesEpsonCore NOTIFY changed)
+    Q_PROPERTY(bool canSetAgeSpeed READ canFastForward NOTIFY changed)
     Q_PROPERTY(bool classicTama READ isClassicTama NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool running READ running NOTIFY changed)
@@ -41,8 +41,10 @@ public:
     bool busy() const { return phase != Idle; }
     bool running() const { return phase == Playing; }
     bool isConnection() const { return id == QStringLiteral("connectionv3"); }
+    bool canFastForward() const { return usesEpsonCore() || isConnection() || id == QStringLiteral("digicolr"); }
     bool monochrome() const { return !isConnection() && !id.isEmpty() && id != QStringLiteral("digicolr"); }
     void setApplicationRunning(bool running);
+    void setForeground(bool active);
     QImage image() const;
     QImage classicSymbols() const { return symbols; }
     int volume() const { return soundLevel; }
@@ -56,9 +58,9 @@ public:
     Q_INVOKABLE void setLcdShadow(bool enabled);
     Q_INVOKABLE void setAudioSmoothing(bool enabled);
     Q_INVOKABLE void setKeepDisplayOn(bool enabled) { keepDisplayOn = enabled; }
-    Q_INVOKABLE void testSound();
     Q_INVOKABLE void savePreview() const;
     Q_INVOKABLE void save();
+    Q_INVOKABLE void hardwareReset();
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE bool resetState(const QString &id);
     Q_INVOKABLE bool erase(const QString &id);
@@ -77,6 +79,7 @@ private:
     void pumpAudio();
     void renderColorAudio();
     void prepareAudio();
+    void updateRunInterval();
     bool isClassicDigimon() const;
     bool usesEpsonCore() const { return isClassicTama() || isClassicDigimon(); }
     void startP1(const QString &file);
@@ -91,7 +94,6 @@ private:
     bool prepareClassicSegments(const QByteArray &svg);
     void prepareClassicSymbols(const QByteArray &svg);
     bool drawClassicSegments(const QByteArray &bits);
-    QByteArray tonePcm(double frequency, int samples) const;
     QString romPath(const QString &id) const;
     void startColor(const QString &file);
     void advanceColor();
@@ -107,6 +109,7 @@ private:
     std::unique_ptr<QAudioOutput> audio;
     Phase phase = Idle;
     bool applicationRunning = true;
+    bool foreground = true;
     bool paused = false;
     QString suspendedDevice;
     QTimer audioPump;
@@ -139,7 +142,6 @@ private:
     QIODevice *audioSink = nullptr;
     int audioRate = 44100;
     int audioChannels = 1;
-    bool testToneQueued = false;
     char inputState = '0';
     bool keepDisplayOn = false, canKeepDisplayOn = false;
     QImage lcd, symbols, classicLcd;

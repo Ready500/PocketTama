@@ -36,60 +36,30 @@ void tama_close(TamaSession *session)
     memset(session, 0, sizeof *session);
 }
 
-static int run_frame(TamaSession *session, uint8_t buttons, int catchup, unsigned frames)
+int tama_frame(TamaSession *session, uint8_t buttons)
 {
     Emu *e = &session->core;
     if (!e->rom || e->stopped) return 0;
-    session->deadline += frames / 60.0;
+    session->deadline += 1.0 / 60.0;
     double clock = e->cmu.mclk_hz > 0 ? e->cmu.mclk_hz : e->dev.osc3_hz;
-    uint64_t limit = e->cycles + (uint64_t)(clock * frames / 60.0) + 100000;
+    uint64_t limit = e->cycles + (uint64_t)(clock / 60.0) + 100000;
     periph_buttons(e, buttons);
-    int ticked = 0;
     while (e->emu_secs < session->deadline && e->cycles < limit && !e->stopped) {
-        if (catchup && e->halted && !e->pending_irq && !e->wake_req) {
-            const uint32_t interval = clock > 1000000 ? 256 : 16;
-            uint64_t available = limit - e->cycles;
-            if (!e->halt_hard) {
-                const uint64_t before_wake = e->wake_at > e->cycles ? e->wake_at - e->cycles - 1 : 0;
-                if (available > before_wake) available = before_wake;
-            }
-            if (ticked && e->cycles == e->last_tick && available >= interval) {
-                const double frame_cycles = (session->deadline - e->emu_secs) * clock;
-                if (frame_cycles < available) available = (uint64_t)frame_cycles;
-                const uint32_t idle = periph_idle_cycles(e, (uint32_t)available, interval);
-                if (idle) {
-                    e->cycles += idle;
-                    periph_tick(e, idle);
-                    e->last_tick = e->cycles;
-                    continue;
-                }
-            }
-            // Coalesce the CPU's 16-cycle idle steps until the next normal tick.
-            const uint32_t tick = clock > 1000000 ? 256 : 8;
-            const uint64_t elapsed = e->cycles - e->last_tick;
-            uint64_t until_tick = elapsed < tick ? (tick - elapsed + 15) / 16 * 16 : 16;
-            if (until_tick > available) until_tick = available / 16 * 16;
-            if (until_tick > 16) e->cycles += until_tick - 16;
-        }
         cpu_step(e);
         clock = e->cmu.mclk_hz > 0 ? e->cmu.mclk_hz : e->dev.osc3_hz;
         session->tick_cycles = clock > 1000000 ? 256 : 8;
         if (e->cycles - e->last_tick >= session->tick_cycles) {
             periph_tick(e, (uint32_t)(e->cycles - e->last_tick));
             e->last_tick = e->cycles;
-            ticked = 1;
         }
     }
     return !e->stopped;
 }
 
-int tama_frame(TamaSession *session, uint8_t buttons)
-{
-    return run_frame(session, buttons, 0, 1);
-}
-
 int tama_catchup_frames(TamaSession *session, unsigned frames)
 {
-    return run_frame(session, 0, 1, frames);
+    // Keep frame boundaries and peripheral tick ordering identical to live play.
+    for (unsigned i = 0; i < frames; ++i)
+        if (!tama_frame(session, 0)) return 0;
+    return !session->core.stopped;
 }
-

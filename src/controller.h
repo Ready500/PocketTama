@@ -47,6 +47,7 @@ public:
     Q_INVOKABLE void forgetPet(const QString &key);
     Q_INVOKABLE void closeDevice();
     Q_INVOKABLE void resetDevice();
+    Q_INVOKABLE void hardwareReset();
     Q_INVOKABLE bool resetProfile(const QString &id);
     Q_INVOKABLE void start(const QString &id);
     Q_INVOKABLE void add(const QString &path, const QString &device);
@@ -62,12 +63,16 @@ public:
     Q_INVOKABLE void setButtons(int mask);
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE void keyBinding(int action, int key);
+    Q_INVOKABLE bool bindSoftKeys(int left, int right);
+    Q_INVOKABLE void setKeyTest(bool enabled) { testingKeys = enabled; }
+    bool keyTestActive() const { return testingKeys; }
     Q_INVOKABLE void resetBindings();
     Q_INVOKABLE QString keyName(int key) const;
     void setActive(bool active);
     Q_INVOKABLE void setDisplayOn(bool on);
 
 signals:
+    void keyTestEvent(int qtCode, uint scanCode, uint virtualCode, bool pressed, bool repeat);
     void changed();
     void frameChanged();
     void displayChanged();
@@ -76,6 +81,8 @@ signals:
     void workRequested(const WorkerJob &job);
 
 private:
+    void startProfile(const QString &id, bool fresh);
+    bool testingKeys = false;
     template<class Operation>
     void dispatch(Operation run)
     {

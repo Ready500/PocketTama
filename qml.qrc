@@ -2,8 +2,18 @@
     <qresource prefix="/">
         <file>qml/Desktop.qml</file>
         <file>qml/Sailfish.qml</file>
+        <file>qml/PixHeartbeat.qml</file>
+        <file>qml/SailfishCamera.qml</file>
         <file>qml/Emulator.qml</file>
+        <file>qml/DesktopMenus.qml</file>
+        <file>qml/SilicaMenus.qml</file>
+        <file>qml/DeviceBadge.qml</file>
+        <file>qml/SoftKeyIcon.qml</file>
+        <file>qml/SilicaKeyTest.qml</file>
+        <file>qml/Style.js</file>
+        <file>qml/PixView.qml</file>
+        <file>qml/CatchUpOverlay.qml</file>
+        <file>qml/PetButtons.qml</file>
         <file>qml/TapMenu.qml</file>
-        <file>qml/FaceplateHologram.qml</file>
     </qresource>
 </RCC>

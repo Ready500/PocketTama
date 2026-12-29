@@ -112,12 +112,36 @@ bool Storage::write(const QString &path, const QByteArray &bytes)
     return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
 }
 
+// Treat transparent LCD pixels as the light backing used by the library.
+// A sleeping display must not replace the last usable preview.
+static bool hasPreviewContent(const QImage &image)
+{
+    int lo = 255, hi = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QRgb pixel = image.pixel(x, y);
+            const int light = qAlpha(pixel) < 32 ? 196 : qGray(pixel);
+            lo = qMin(lo, light);
+            hi = qMax(hi, light);
+            if (hi - lo >= 18) return true;
+        }
+    }
+    return false;
+}
+
+QUrl Storage::previewUrl(const QString &path)
+{
+    if (!QFile::exists(path) || !hasPreviewContent(QImage(path))) return {};
+    return QUrl::fromLocalFile(path);
+}
+
 void Storage::writePreview(const QString &path, const QImage &image)
 {
     if (image.isNull()) return;
+    const auto thumbnail = image.scaled(192, 192, Qt::KeepAspectRatio, Qt::FastTransformation);
+    if (!hasPreviewContent(thumbnail)) return;
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return;
-    const auto thumbnail = image.scaled(192, 192, Qt::KeepAspectRatio, Qt::FastTransformation);
     if (thumbnail.save(&file, "PNG")) file.commit();
 }
 

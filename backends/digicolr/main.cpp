@@ -1,25 +1,33 @@
 #include "lcdprotocol.h"
+#include "gpce4.h"
+#include "buttoninput.h"
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDataStream>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
+#include <QLockFile>
 #include <QPainter>
 #include <QProcess>
 #include <QSaveFile>
 #ifdef Q_OS_WIN
 #include <QApplication>
-#include <QDataStream>
 #include <QOpenGLWidget>
 #include <QSurfaceFormat>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <windows.h>
 #include <mmsystem.h>
+#ifndef DIGICOLR_NATIVE_ONLY
 #include <cmath>
+#endif
 #else
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
@@ -28,6 +36,9 @@
 #include <QTimer>
 #include <algorithm>
 #include <cstdio>
+#include <limits>
+#include <memory>
+#include <utility>
 
 namespace {
 using namespace DigimonLcd;
@@ -49,6 +60,69 @@ void paintDisplay(QPainter &painter, const QRectF &bounds, qreal ratio, const QI
 using ViewerApplication = QApplication;
 using DisplayBase = QWidget;
 
+class NativeAudio
+{
+public:
+    NativeAudio()
+    {
+        WAVEFORMATEX format{};
+        format.wFormatTag = WAVE_FORMAT_PCM;
+        format.nChannels = 1;
+        format.nSamplesPerSec = Gpce4::AudioRate;
+        format.wBitsPerSample = 16;
+        format.nBlockAlign = 2;
+        format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
+        if (waveOutOpen(&output, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+            output = nullptr;
+            std::fprintf(stderr, "Could not open the Windows audio output.\n");
+        } else if (waveOutPause(output) == MMSYSERR_NOERROR) {
+            framesToPrime = 2;
+        }
+    }
+
+    ~NativeAudio()
+    {
+        if (!output) return;
+        waveOutReset(output);
+        for (auto &buffer : buffers)
+            if (buffer.header.dwFlags & WHDR_PREPARED)
+                waveOutUnprepareHeader(output, &buffer.header, sizeof(WAVEHDR));
+        waveOutClose(output);
+    }
+
+    void submit(const Gpce4::AudioFrame &samples)
+    {
+        if (!output) return;
+        for (auto &buffer : buffers) {
+            if (buffer.header.dwFlags & WHDR_INQUEUE) continue;
+            buffer.samples = samples;
+            auto &header = buffer.header;
+            if (!(header.dwFlags & WHDR_PREPARED)) {
+                header.lpData = reinterpret_cast<char *>(buffer.samples.data());
+                header.dwBufferLength = sizeof(buffer.samples);
+                if (waveOutPrepareHeader(output, &header, sizeof(header)) != MMSYSERR_NOERROR)
+                    return;
+            }
+            if (waveOutWrite(output, &header, sizeof(header)) != MMSYSERR_NOERROR) {
+                std::fprintf(stderr, "Could not queue Windows audio.\n");
+            } else if (framesToPrime && --framesToPrime == 0) {
+                waveOutRestart(output);
+            }
+            return;
+        }
+    }
+
+private:
+    struct Buffer {
+        WAVEHDR header{};
+        Gpce4::AudioFrame samples{};
+    };
+    HWAVEOUT output = nullptr;
+    unsigned framesToPrime = 0;
+    std::array<Buffer, 6> buffers{};
+};
+
+#ifndef DIGICOLR_NATIVE_ONLY
 class Buzzer
 {
 public:
@@ -90,6 +164,7 @@ public:
 private:
     QByteArray wave;
 };
+#endif
 
 
 class VsyncDisplay final : public QOpenGLWidget
@@ -198,11 +273,17 @@ class Window final : public DisplayBase
 {
 public:
     int buttonMask = 0;
+    int ageSpeed = 1;
+    bool ageControls = false;
+    bool bufferButtons = false;
+    bool suspendButtons = false;
+    DigimonButtonInput nativeButtons;
 
 protected:
     void focusOutEvent(QFocusEvent *event) override
     {
         buttonMask = 0;
+        nativeButtons.clear();
         DisplayBase::focusOutEvent(event);
     }
 
@@ -212,32 +293,332 @@ protected:
 private:
     void updateButtons(QKeyEvent *event, bool pressed)
     {
+        if (ageControls && event->key() >= Qt::Key_F1 && event->key() <= Qt::Key_F5) {
+            constexpr int speeds[] = {1, 2, 4, 10, 30};
+            if (pressed && !event->isAutoRepeat()) ageSpeed = speeds[event->key() - Qt::Key_F1];
+            event->accept();
+            return;
+        }
         if (event->key() < Qt::Key_1 || event->key() > Qt::Key_3) {
             event->ignore();
             return;
         }
-        if (!event->isAutoRepeat()) {
+        if (!event->isAutoRepeat() && !suspendButtons) {
             const int bit = 1 << (event->key() - Qt::Key_1);
             if (pressed) buttonMask |= bit;
             else buttonMask &= ~bit;
+            if (bufferButtons) nativeButtons.setMask(uint8_t(buttonMask));
         }
         event->accept();
     }
 };
+
+std::vector<uint8_t> readRom(const QString &path, qint64 size)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() != size) return {};
+    const QByteArray bytes = file.read(size);
+    return {bytes.cbegin(), bytes.cend()};
+}
+
+class NativeSave
+{
+public:
+    NativeSave(const QString &directory, const QByteArray &firmwareId, Gpce4 &core,
+               qint64 now = QDateTime::currentMSecsSinceEpoch())
+        : core(core), identity(firmwareId)
+    {
+        if (!QDir().mkpath(directory)) {
+            std::fprintf(stderr, "Could not create the save directory.\n");
+            return;
+        }
+        path = QDir(directory).filePath(QString::fromLatin1(firmwareId.toHex()) + ".sav");
+        lock = std::make_unique<QLockFile>(path + ".lock");
+        lock->setStaleLockTime(0);
+        if (!lock->tryLock()) {
+            std::fprintf(stderr, "Could not lock the save file. This session will not autosave.\n");
+            return;
+        }
+
+        QFile file(path);
+        if (file.exists() && !restore(file, now)) {
+            std::fprintf(stderr, "Could not restore the save file. It will be preserved.\n");
+            return;
+        }
+        writable = true;
+    }
+
+    qint64 offlineFrames() const { return pending; }
+
+    void save(qint64 frame, qint64 remaining, qint64 now = QDateTime::currentMSecsSinceEpoch())
+    {
+        if (!writable || frame == savedFrame) return;
+        const auto state = core.saveState();
+        if (state.empty()) return;
+        QByteArray payload;
+        QDataStream metadata(&payload, QIODevice::WriteOnly);
+        metadata << now << remaining;
+        payload.append(reinterpret_cast<const char *>(state.data()), int(state.size()));
+        const auto checksum = QCryptographicHash::hash(payload, QCryptographicHash::Sha256);
+        const auto header = QByteArray("DMC-GPCE4\2", 10) + identity;
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(header) != header.size() ||
+            file.write(checksum) != checksum.size() || file.write(payload) != payload.size() ||
+            !file.commit()) {
+            std::fprintf(stderr, "Could not write the save file.\n");
+            return;
+        }
+        savedFrame = frame;
+    }
+
+private:
+    bool restore(QFile &file, qint64 now)
+    {
+        constexpr int checksumSize = 32;
+        constexpr int maxSaveSize = 256 * 1024;
+        if (!file.open(QIODevice::ReadOnly) || file.size() > maxSaveSize)
+            return false;
+        const auto header = file.read(10);
+        const bool legacy = header == QByteArray("DMC-GPCE4\1", 10);
+        if ((!legacy && header != QByteArray("DMC-GPCE4\2", 10)) ||
+            file.read(identity.size()) != identity)
+            return false;
+        const auto checksum = file.read(checksumSize);
+        auto payload = file.readAll();
+        if (checksum != QCryptographicHash::hash(payload, QCryptographicHash::Sha256))
+            return false;
+        qint64 remaining = 0;
+        if (!legacy) {
+            QDataStream metadata(payload);
+            qint64 savedUtc = 0;
+            metadata >> savedUtc >> remaining;
+            const auto elapsed = savedUtc < now ? now - qMax<qint64>(0, savedUtc) : 0;
+            if (metadata.status() != QDataStream::Ok || savedUtc <= 0 ||
+                remaining < 0 || remaining > std::numeric_limits<qint64>::max() - elapsed)
+                return false;
+            remaining += elapsed / 1000 * 60 + (elapsed % 1000) * 60 / 1000;
+            payload.remove(0, 2 * sizeof(qint64));
+        }
+        if (!core.loadState({payload.cbegin(), payload.cend()})) return false;
+        pending = remaining;
+        return true;
+    }
+
+    Gpce4 &core;
+    QByteArray identity;
+    QString path;
+    std::unique_ptr<QLockFile> lock;
+    qint64 savedFrame = 0;
+    qint64 pending = 0;
+    bool writable = false;
+};
+
+int runNative(ViewerApplication &app, const QStringList &args, int probeFrames,
+              bool software = false, bool probeVsync = false)
+{
+    auto rom = readRom(args[0], 0x10000);
+    auto flash = readRom(args[1], 0x800000);
+    QCryptographicHash firmwareHash(QCryptographicHash::Sha256);
+    firmwareHash.addData(reinterpret_cast<const char *>(rom.data()), int(rom.size()));
+    firmwareHash.addData(reinterpret_cast<const char *>(flash.data()), int(flash.size()));
+    auto core = std::make_unique<Gpce4>(std::move(rom), std::move(flash));
+    if (!core->valid()) {
+        std::fprintf(stderr, "Expected 64 KiB internal ROM and 8 MiB SPI flash.\n");
+        return 2;
+    }
+
+    Window window;
+    window.resize(480, 640);
+    window.bufferButtons = true;
+    int changes = 0;
+    bool presented = false;
+#ifdef Q_OS_WIN
+    window.setWindowTitle("Digital Monster Color");
+    window.setFocusPolicy(Qt::StrongFocus);
+    Display &display = window;
+    if ((!probeFrames && !software) || probeVsync) {
+        auto *vsync = display.enableVsync();
+        QObject::connect(vsync, &QOpenGLWidget::frameSwapped, &window, [&, vsync] {
+            if (vsync->frame.isNull() || core->displayRevision() == 0) return;
+            presented = true;
+            if (probeVsync && changes >= probeFrames) app.exit(0);
+        });
+        QTimer::singleShot(1500, &window, [&, vsync] {
+            if (vsync->isValid()) return;
+            if (probeVsync) app.exit(1);
+            else {
+                display.disableVsync();
+                std::fprintf(stderr, "OpenGL unavailable. Using software rendering.\n");
+            }
+        });
+    }
+    std::unique_ptr<NativeAudio> audio;
+    if (!probeFrames) audio = std::make_unique<NativeAudio>();
+#else
+    Q_UNUSED(software)
+    window.setTitle("Digital Monster Color");
+    Display display(window.contentItem());
+    auto resize = [&] { display.setSize(window.size()); };
+    QObject::connect(&window, &QWindow::widthChanged, &display, resize);
+    QObject::connect(&window, &QWindow::heightChanged, &display, resize);
+    resize();
+#endif
+
+    uint64_t revision = std::numeric_limits<uint64_t>::max();
+    QElapsedTimer clock;
+    QTimer tick;
+    QTimer autosave;
+    qint64 frames = 0;
+    qint64 remaining = 0;
+    std::unique_ptr<NativeSave> save;
+    if (!probeFrames) {
+        save = std::make_unique<NativeSave>(app.applicationDirPath() + "/saves", firmwareHash.result(), *core);
+        remaining = save->offlineFrames();
+        window.suspendButtons = remaining > 0;
+        window.ageControls = true;
+        const auto saveNow = [&] { save->save(frames, remaining); };
+        QObject::connect(&autosave, &QTimer::timeout, &window, saveNow);
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &window, saveNow);
+        autosave.start(30000);
+    }
+    int lastSpeed = 1;
+    qint64 lastTick = 0;
+    qint64 credit = 0;
+    QString previousTitle;
+    constexpr qint64 FrameCredit = 1000000000;
+    tick.setTimerType(Qt::PreciseTimer);
+    QObject::connect(&tick, &QTimer::timeout, &window, [&] {
+        const qint64 now = clock.nsecsElapsed();
+        const qint64 elapsed = qMin(now - lastTick, FrameCredit / 4);
+        lastTick = now;
+        const bool catchingUp = remaining > 0;
+        const int speed = window.ageSpeed;
+        if (speed != lastSpeed || catchingUp) credit = 0;
+        lastSpeed = speed;
+        if (!catchingUp)
+            credit = qMin(credit + elapsed * 60 * speed, 60 * FrameCredit);
+        const int interval = catchingUp || speed > 1 ? 1 : 4;
+        if (tick.interval() != interval) tick.setInterval(interval);
+
+        if (window.ageControls) {
+            const auto title = catchingUp
+                ? QString("Digital Monster Color — Catching up: %1 s remaining")
+                      .arg(remaining / 60 + (remaining % 60 != 0))
+                : QString("Digital Monster Color — %1× (F1–F5)").arg(speed);
+            if (title != previousTitle) {
+#ifdef Q_OS_WIN
+                window.setWindowTitle(title);
+#else
+                window.setTitle(title);
+#endif
+                previousTitle = title;
+            }
+        }
+
+        bool advanced = false;
+        while (catchingUp ? remaining > 0 : credit >= FrameCredit) {
+            Gpce4::AudioFrame *sound = nullptr;
+#ifdef Q_OS_WIN
+            Gpce4::AudioFrame samples;
+            if (audio && !catchingUp && speed == 1) sound = &samples;
+#endif
+            if (!core->advanceFrame(catchingUp ? 0 : window.nativeButtons.sample(), sound,
+                                    catchingUp || speed > 1)) {
+                std::fprintf(stderr, "CPU stopped at %06x on opcode %04x.\n",
+                             unsigned(core->instructionAddress()), unsigned(core->opcode()));
+                app.exit(1);
+                return;
+            }
+#ifdef Q_OS_WIN
+            if (sound) audio->submit(samples);
+#endif
+            ++frames;
+            advanced = true;
+            if (catchingUp) --remaining;
+            else credit -= FrameCredit;
+            // Return to the event loop so close and autosave work during replay.
+            if (clock.nsecsElapsed() - now >= 8000000 || (!catchingUp && speed == 1)) break;
+        }
+        if (!remaining) window.suspendButtons = false;
+        if (!advanced || revision == core->displayRevision()) return;
+        revision = core->displayRevision();
+        const auto &pixels = core->displayFrame();
+        QImage image(Side, Side, QImage::Format_RGB32);
+        for (int y = 0; y < Side; ++y) {
+            auto *row = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < Side; ++x) {
+                const auto pixel = pixels[y * Side + x];
+                row[x] = qRgb((pixel >> 11) << 3, ((pixel >> 5) & 63) << 2, (pixel & 31) << 3);
+            }
+        }
+        display.setFrame(image);
+#ifdef Q_OS_WIN
+        if (probeFrames && !probeVsync && !display.verifyPaintedFrame(image)) {
+            app.exit(1);
+            return;
+        }
+#endif
+        ++changes;
+        if (probeFrames && changes >= probeFrames && (!probeVsync || presented))
+            app.exit(0);
+    });
+    if (probeFrames) QTimer::singleShot(10000, &app, [&] { app.exit(1); });
+    if (!probeFrames || probeVsync) window.show();
+    clock.start();
+    tick.start(4);
+    return app.exec();
+}
 }
 
 int main(int argc, char **argv)
 {
+#ifdef Q_OS_WIN
+    auto format = QSurfaceFormat::defaultFormat();
+    format.setSwapInterval(1);
+    format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+    QSurfaceFormat::setDefaultFormat(format);
+#endif
     ViewerApplication app(argc, argv);
     QCoreApplication::setApplicationName("digicolr-viewer");
     QCommandLineParser parser;
     parser.setApplicationDescription("Digital Monster Color LCD and keypad test");
     parser.addHelpOption();
-    parser.addPositionalArgument("mame", "Path to the native MAME executable.");
-    parser.addPositionalArgument("rom-directory", "Directory containing digicolr.zip.");
+#ifdef DIGICOLR_NATIVE_ONLY
+    parser.addPositionalArgument("internal-rom", "Raw 64 KiB internal ROM.", "[internal-rom]");
+    parser.addPositionalArgument("spi-flash", "Raw 8 MiB SPI flash.", "[spi-flash]");
+    const QCommandLineOption probe("probe", "Exit after the given number of distinct frames.", "frames");
+    parser.addOption(probe);
+#ifdef Q_OS_WIN
+    const QCommandLineOption software("software", "Use the software renderer.");
+    const QCommandLineOption probeVsync("probe-vsync", "Require an OpenGL buffer swap during --probe.");
+    parser.addOption(software);
+    parser.addOption(probeVsync);
+#endif
+    parser.process(app);
+    auto args = parser.positionalArguments();
+    const bool defaultPaths = args.isEmpty();
+    if (defaultPaths) {
+        const QString roms = app.applicationDirPath() + "/firmware/";
+        args << roms + "internal_rom_221017a.bin" << roms + "dmc_v1_base.bin";
+    }
+    if (args.size() != 2) parser.showHelp(2);
+    bool probeValid = false;
+    const int probeFrames = parser.isSet(probe) ? parser.value(probe).toInt(&probeValid) : 0;
+    if (parser.isSet(probe) && (!probeValid || probeFrames < 1)) return 2;
+#ifdef Q_OS_WIN
+    if (parser.isSet(probeVsync) && (!probeFrames || parser.isSet(software))) return 2;
+    return runNative(app, args, probeFrames, parser.isSet(software), parser.isSet(probeVsync));
+#else
+    return runNative(app, args, probeFrames);
+#endif
+#else
+    parser.addPositionalArgument("engine-or-rom", "MAME executable or raw internal ROM with --native.");
+    parser.addPositionalArgument("rom-directory-or-flash", "ROM directory or raw SPI flash with --native.");
+    const QCommandLineOption native("native", "Run the built-in GPCE4 core with two raw firmware files.");
     const QCommandLineOption probe("probe", "Exit after receiving the given number of distinct frames.", "frames");
     const QCommandLineOption timing("timing-report", "Print MAME's real-time speed and longest tick interval.");
     parser.addOption(probe);
+    parser.addOption(native);
     parser.addOption(timing);
 #ifdef Q_OS_WIN
     const QCommandLineOption probeAudio("probe-audio", "Press C and require a firmware buzzer pulse during --probe.");
@@ -267,6 +648,14 @@ int main(int argc, char **argv)
     const bool testAudio = false;
     const bool testVsync = false;
 #endif
+    if (parser.isSet(native)) {
+        if (timingReport || testAudio) return 2;
+#ifdef Q_OS_WIN
+        return runNative(app, args, probeFrames, parser.isSet(software), testVsync);
+#else
+        return runNative(app, args, probeFrames);
+#endif
+    }
     bool soundPlayed = false;
     bool vsyncPresented = false;
     int inputFrame = 0;
@@ -468,6 +857,7 @@ int main(int argc, char **argv)
     watchdog.start();
     emulator.start(program, options);
     return app.exec();
+#endif
 }
 
 

@@ -154,6 +154,7 @@ void Digimon::startConnection(const QString &file)
     ++frame;
     phase = Playing;
     connectionClock.start();
+    updateRunInterval();
     connectionTimer.start();
     connectionPaintTimer.start();
     emit frameChanged();
@@ -167,7 +168,6 @@ void Digimon::advanceConnection()
     const qint64 elapsed = qMax<qint64>(0, now - connectionTimeMs);
     connectionTimeMs = now;
     if (connectionDebtMs > 0) {
-        connectionDebtMs += elapsed;
         v3_set_keys(0);
         QElapsedTimer budget;
         budget.start();
@@ -184,6 +184,18 @@ void Digimon::advanceConnection()
         if (!connectionDebtMs) {
             paintConnection();
             saveConnection();
+        }
+        return;
+    }
+    if (ageSpeed != 1) {
+        v3_set_keys(unsigned(inputState - '0'));
+        QElapsedTimer budget;
+        budget.start();
+        qint64 left = qMin<qint64>(elapsed, 50) * ageSpeed;
+        while ((!ageSpeed || left > 0) && budget.elapsed() < 8) {
+            const auto batch = ageSpeed ? qMin<qint64>(left, 8) : 8;
+            v3_run(TicksPerMs * batch);
+            left -= batch;
         }
         return;
     }
@@ -227,10 +239,7 @@ void Digimon::advanceConnection()
             qToLittleEndian<qint16>(sample, reinterpret_cast<uchar *>(pcm.data() + offset + i * 2));
         }
     }
-    if (!testToneQueued || audioPcm.isEmpty()) {
-        testToneQueued = false;
-        queueAudio(pcm, 120);
-    }
+    queueAudio(pcm, 120);
 }
 
 void Digimon::paintConnection()
