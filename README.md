@@ -6,6 +6,16 @@ I wanted to carry my Tamagotchi and Digimon on a phone that feels a little like 
 
 > **Firmware required.** Bring your own firmware for each model. The app and this repository contain no device firmware. Install the RPM, open **V-Pet Library → ☰ → New V-Pet**, choose the matching device and import its file. Keep that file in place.
 
+## Features
+
+- **Pix camera** — Take photos in-game with the Callback’s front or rear camera. You can mirror the selfie view, too.
+- **Pix care notifications** — Get a local alert when your pet is hungry or wants to play. Turn reminders on or off for each pet.
+- **Pix clock sync** — Match the in-game clock to your phone, or leave sync off if your pet keeps different hours.
+- **Background play** — Smart checks in periodically while your Pix sleeps. Forced asks Sailfish to keep the app awake. Off pauses background play.
+- **Classic backgrounds** — Pick a backdrop for your Tamagotchi or Digimon and adjust how much of it shows through the LCD.
+- **Classic LCD colors** — Choose the screen tint and turn pixel shadows on or off.
+- **V-Pet Library** — Pick a pet by its screenshot. Each one keeps its own save and settings.
+
 ## Devices
 
 <table>
@@ -20,7 +30,7 @@ I wanted to carry my Tamagotchi and Digimon on a phone that feels a little like 
 <tr><td><img src="docs/screenshots/id-l.png" alt="Tamagotchi iD L load screen" width="180"></td><td><img src="docs/screenshots/digital-monster-3.png" alt="Digital Monster Ver. 3 on a mountain backdrop" width="180"></td><td><img src="docs/screenshots/digital-monster-color.png" alt="Digital Monster Color on a grassy field" width="180"></td></tr>
 </table>
 
-The gallery includes full app screenshots and individual LCD captures. Each pet has its own save. Use the library grid to switch pets.
+The gallery includes full app screenshots and individual LCD captures.
 
 ## Emulator cores and firmware
 
