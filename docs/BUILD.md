@@ -14,7 +14,7 @@ On Windows, use `mingw32-make` with Qt for MinGW. Make sure your PATH contains t
 
 ## Sailfish OS
 
-RC137 targets `SailfishOS-5.1.0.11-aarch64` for the Callback. Include
+RC138 targets `SailfishOS-5.1.0.11-aarch64` for the Callback. Include
 the complete Pix source directory. QMake builds the in-tree Cortex-M
 interpreter and board together from `instruction_gate.c` and the
 `pix_*.h` headers into the private `pix_instruction_gate.so`.

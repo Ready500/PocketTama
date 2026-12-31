@@ -212,7 +212,7 @@ int main(int argc, char **argv)
 #else
     application->setApplicationName("harbour-tamaemu");
 #endif
-    application->setApplicationVersion("0.2.0-rc137");
+    application->setApplicationVersion("0.2.0-rc138");
     setInterfaceFont();
     QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 #ifdef Q_OS_WIN
@@ -288,5 +288,3 @@ int main(int argc, char **argv)
     updateActivity();
     return application->exec();
 }
-
-

@@ -6,7 +6,7 @@
 
 Name:       harbour-pockettama
 Version:    0.2.0
-Release:    0.137.rc137
+Release:    0.138.rc138
 Summary:    Pocket Tama - Tamagotchi and Digimon emulator for Sailfish OS
 # Replace existing installations while retaining their desktop and sandbox IDs.
 Obsoletes:  harbour-tamaemu < %{version}-%{release}

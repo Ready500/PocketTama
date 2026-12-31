@@ -168,7 +168,9 @@ class ImageHost:
                 header = preceding_header(self.cpu, self.ranges, arg)
                 if idx and not header:
                     header = self.find_header(c.string_at(data, length))
-                self.headers[idx] = header or b''
+                # RAM and stored photo headers are bytearrays. Keep the assembled
+                # JPEG compatible with Sailfish's ctypes c_char_p input.
+                self.headers[idx] = bytes(header or b'')
             return bool(self.headers[idx])
         elif kind == 10:
             payload = c.string_at(data, length)

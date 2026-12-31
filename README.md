@@ -2,7 +2,7 @@
 
 I wanted to carry my Tamagotchi and Digimon on a phone that feels a little like the devices I grew up with. PocketTama runs their firmware offline on the **Commodore Callback** with Sailfish OS. An Android preview is available for ARM64 phones and tablets.
 
-**[Download RC137 for Callback · aarch64 RPM](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc137/harbour-pockettama-0.2.0-0.137.rc137.aarch64.rpm)** · [Release notes](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc137) · [Build from source](docs/BUILD.md)
+**[Download RC138 for Callback · aarch64 RPM](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc138/harbour-pockettama-0.2.0-0.138.rc138.aarch64.rpm)** · [Release notes](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc138) · [Build from source](docs/BUILD.md)
 
 **[Download Android RC137 Preview 04 · ARM64 APK](https://github.com/Ready500/PocketTama/releases/download/android-v0.2.0-rc137-preview04/PocketTama-RC137-Android-Preview04-arm64.apk)** · [Android setup and source](android/README.md)
 
@@ -69,7 +69,7 @@ Smart uses periodic wake-ups specifically during supported Pix sleep. Other acti
 
 In **Real Time**, enable **Sync Device Clock** to follow the phone’s local calendar and time. A new Pix starts with the local clock. For existing pets, a clock running behind catches up by running the board faster. A clock running ahead slows gradually. The same rules apply when daylight saving time changes. The emulator keeps CPU, peripheral and RTC timing together and checks firmware alarms during sleep.
 
-Leave sync off for a custom calendar. Check the date before enabling it, as care deadlines can expire during catch-up. RC137 ignores sync differences over 30 days and caps ordinary catch-up at 30 days.
+Leave sync off for a custom calendar. Check the date before enabling it, as care deadlines can expire during catch-up. RC138 ignores sync differences over 30 days and caps ordinary catch-up at 30 days.
 
 ## Thanks
 

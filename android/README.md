@@ -1,6 +1,6 @@
 # PocketTama for Android
 
-[Download RC137 Preview 04](https://github.com/Ready500/PocketTama/releases/tag/android-v0.2.0-rc137-preview04) for Android 9 or later on ARM64. The [Callback RPM](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc137) has its own release.
+[Download RC137 Preview 04](https://github.com/Ready500/PocketTama/releases/tag/android-v0.2.0-rc137-preview04) for Android 9 or later on ARM64. The [Callback RPM](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc138) has its own release.
 
 Install the APK over Preview 03 to retain app data. Back up your saves before testing. Open **V-Pet Library → ☰ → New V-Pet** and import your own matching firmware. No firmware is included.
 
