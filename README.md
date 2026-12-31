@@ -4,7 +4,7 @@ I wanted to carry my Tamagotchi and Digimon on a phone that feels a little like 
 
 **[Download RC138 for Callback · aarch64 RPM](https://github.com/Ready500/PocketTama/releases/download/v0.2.0-rc138/harbour-pockettama-0.2.0-0.138.rc138.aarch64.rpm)** · [Release notes](https://github.com/Ready500/PocketTama/releases/tag/v0.2.0-rc138) · [Build from source](docs/BUILD.md)
 
-**[Download Android RC137 Preview 04 · ARM64 APK](https://github.com/Ready500/PocketTama/releases/download/android-v0.2.0-rc137-preview04/PocketTama-RC137-Android-Preview04-arm64.apk)** · [Android setup and source](android/README.md)
+**[Download Android RC137 Preview 05 · ARM64 APK](https://github.com/Ready500/PocketTama/releases/download/android-v0.2.0-rc137-preview05/PocketTama-RC137-Android-Preview05-arm64.apk)** · [Android setup and source](android/README.md)
 
 > **Firmware required.** Bring your own firmware for each model. The app and this repository contain no device firmware. Install the RPM or APK, open **V-Pet Library → ☰ → New V-Pet**, choose the matching device and import its file. Keep that file in place.
 

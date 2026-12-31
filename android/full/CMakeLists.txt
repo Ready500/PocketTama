@@ -11,7 +11,7 @@ set(CORE cpu device disasm lcd link mem nfcpeer periph pn512 savepath state)
 list(TRANSFORM CORE PREPEND "${ROOT}/vendor/core/")
 list(TRANSFORM CORE APPEND ".c")
 qt_add_big_resources(ART ${ROOT}/qml-local-artwork.qrc)
-qt_add_executable(PocketTama ${PORT} bridge.cpp bridge.h camera.cpp
+qt_add_executable(PocketTama ${PORT} bridge.cpp bridge.h camera.cpp album.cpp
  ${CORE} ${GP} ${ROOT}/backends/digicolr/gpce4.cpp
  ${ROOT}/vendor/connection-v3/v3cpu.c ${ROOT}/src/p1core.c ${ROOT}/src/session.c
  ${ROOT}/vendor/dlc/dlc.c ${ROOT}/vendor/dlc/dlc_names_4u.c

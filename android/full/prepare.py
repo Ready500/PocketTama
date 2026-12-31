@@ -15,6 +15,8 @@ def splice(text,a,b,new):
 for path in (src/'src').iterdir():
     if path.suffix not in ('.h','.cpp') or path.stem=='pixcamera': continue
     s=path.read_text(encoding='utf8')
+    if path.name=='main.cpp':
+        s=re.sub(r'application->setApplicationVersion\("0.2.0-rc[0-9]+"\);', 'application->setApplicationVersion("0.2.0-rc137-android5");', s)
     s=s.replace('QAudioOutput','QAudioSink').replace('#include <QAudioDeviceInfo>','#include <QMediaDevices>\n#include <QAudioDevice>\n#include <QAudioSink>').replace('QAudioDeviceInfo::defaultOutputDevice','QMediaDevices::defaultAudioOutput')
     s=re.sub(r'format\.set(SampleType|Codec|ByteOrder)\(.*?\);','',s).replace('format.setSampleSize(16);','format.setSampleFormat(QAudioFormat::Int16);')
     if path.stem=='pixdevice':
@@ -113,7 +115,7 @@ for name in re.findall(r'<file>(.*?)</file>',qrc):
 template=Path(os.environ['QT_ANDROID'])/'src/android/templates'
 manifest=(template/'AndroidManifest.xml').read_text()
 manifest=manifest.replace('org.qtproject.example','org.ready500.pockettama').replace('org.qtproject.qt.android.bindings.QtActivity','org.ready500.pockettama.Host').replace('android:screenOrientation="unspecified"','android:screenOrientation="portrait"')
-manifest=manifest.replace('-- %%INSERT_VERSION_CODE%% --','13704').replace('-- %%INSERT_VERSION_NAME%% --','0.2.0-RC137-android4').replace('-- %%INSERT_APP_NAME%% --','PocketTama').replace('-- %%INSERT_APP_ICON%% --','@drawable/pockettama')
+manifest=manifest.replace('-- %%INSERT_VERSION_CODE%% --','13705').replace('-- %%INSERT_VERSION_NAME%% --','0.2.0-RC137-android5').replace('-- %%INSERT_APP_NAME%% --','PocketTama').replace('-- %%INSERT_APP_ICON%% --','@drawable/pockettama')
 manifest=manifest.replace('<!-- %%INSERT_PERMISSIONS -->','\n'.join('<uses-permission android:name="android.permission.'+p+'"/>' for p in ['CAMERA','POST_NOTIFICATIONS','WAKE_LOCK','FOREGROUND_SERVICE','FOREGROUND_SERVICE_SPECIAL_USE'])+'\n<uses-feature android:name="android.hardware.camera.any" android:required="false"/>')
 manifest=re.sub(r'android:allowBackup="[^"]*"','',manifest)
 manifest=manifest.replace('android:requestLegacyExternalStorage="true"','android:allowBackup="false"').replace('</activity>','''<meta-data android:name="android.app.background_running" android:value="true"/>
@@ -137,6 +139,7 @@ chaquopy {
 put('package/build.gradle',gradle)
 put('package/res/drawable-nodpi/pockettama.png',(src/'icons/PocketTama.png').read_bytes())
 put('package/src/org/ready500/pockettama/Host.java',Path('Host.java').read_text())
+put('package/python/android_album.py',Path('android_album.py').read_text())
 put('package/python/pix_worker.py',Path('worker.py').read_text())
 for path in Path('../generated/python').glob('*.py'):
     put('package/python/'+path.name,path.read_bytes())

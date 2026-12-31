@@ -12,6 +12,10 @@ def pulse():
 def run(fd, args, lib):
     with socket.socket(fileno=fd) as peer:
         os.environ["PIX_LIBRARY"]=lib
+        if lib.endswith("/libpix.so"):
+            import camera_image, android_album
+            camera_image.decode_jpeg_yuyv = android_album.decoder(
+                os.path.join(os.path.dirname(lib), "libPocketTama_arm64-v8a.so"))
         import boot_probe, qt_session
         if hasattr(sys, "getandroidapilevel") and not hasattr(time, "CLOCK_BOOTTIME"):
             from java import jclass
